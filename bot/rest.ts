@@ -241,8 +241,33 @@ function markFromBooks(
   marketId: number,
 ): number {
   const rows = json.order_book_details ?? json.order_books ?? [];
-  const row = rows.find((r) => Number(r.market_id) === marketId) ?? rows[0];
+  const row = rows.find((r) => Number(r.market_id) === marketId);
   return Number(row?.mark_price);
+}
+
+function rememberMark(id: number, mark: number) {
+  if (mark > 0 && Number.isFinite(id)) wsMarks.set(id, { mark, at: Date.now() });
+}
+
+function ingestMarkFrame(raw: string) {
+  let msg: {
+    channel?: string;
+    market_stats?: { market_id?: number; mark_price?: string | number };
+    market_id?: number;
+    mark_price?: string | number;
+  };
+  try {
+    msg = JSON.parse(raw) as typeof msg;
+  } catch {
+    return;
+  }
+  const stats = msg.market_stats ?? msg;
+  let id = Number(stats.market_id);
+  if (!Number.isFinite(id) && typeof msg.channel === "string") {
+    const tail = /(\d+)\s*$/.exec(msg.channel);
+    if (tail) id = Number(tail[1]);
+  }
+  rememberMark(id, Number(stats.mark_price));
 }
 
 const wsMarks = new Map<number, { mark: number; at: number }>();
@@ -270,19 +295,7 @@ function startMarkSocket(marketId: number) {
     }, 45_000);
   });
   sock.addEventListener("message", (ev) => {
-    try {
-      const msg = JSON.parse(String(ev.data)) as {
-        market_stats?: { market_id?: number; mark_price?: string };
-        market_id?: number;
-        mark_price?: string;
-      };
-      const stats = msg.market_stats ?? msg;
-      const id = Number(stats.market_id);
-      const mark = Number(stats.mark_price);
-      if (mark > 0 && Number.isFinite(id)) wsMarks.set(id, { mark, at: Date.now() });
-    } catch {
-      /* ignore malformed frames */
-    }
+    ingestMarkFrame(String(ev.data));
   });
   sock.addEventListener("close", () => {
     if (markSocket === sock) markSocket = null;
@@ -309,26 +322,35 @@ export function peekMark(marketId: number): number {
 
 export async function fetchMark(marketId: number): Promise<number> {
   startMarkSocket(marketId);
-  const hit = wsMarks.get(marketId);
-  if (hit && Date.now() - hit.at < 12_000) return hit.mark;
-  if (restReady() && !hit) {
+  const fresh = () => {
+    const hit = wsMarks.get(marketId);
+    if (hit && hit.mark > 0 && Date.now() - hit.at < 12_000) return hit.mark;
+    return 0;
+  };
+  const live = fresh();
+  if (live) return live;
+  if (restReady()) {
     try {
       const json = await lighterGet<{ order_book_details?: BookRow[] }>(
         `/api/v1/orderBookDetails?market_id=${marketId}`,
       );
       const mark = markFromBooks(json, marketId);
-      if (mark > 0) return mark;
+      if (mark > 0) {
+        rememberMark(marketId, mark);
+        return mark;
+      }
     } catch {
       /* wait for WS */
     }
   }
-  const until = Date.now() + 4_000;
+  const until = Date.now() + 1_500;
   while (Date.now() < until) {
     await new Promise((r) => setTimeout(r, 150));
-    const again = wsMarks.get(marketId);
-    if (again) return again.mark;
+    const again = fresh();
+    if (again) return again;
   }
-  if (hit) return hit.mark;
+  const stale = wsMarks.get(marketId);
+  if (stale && stale.mark > 0 && Date.now() - stale.at < 60_000) return stale.mark;
   throw new Error(`mark missing market ${marketId} (waiting for public WS market_stats)`);
 }
 

@@ -12,6 +12,8 @@ import {
   setOrderNotional,
   snapshotPublic,
   step,
+  buyCapUsd,
+  buyUsedUsd,
 } from "../src/lib/grid/engine.ts";
 import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent } from "../src/lib/grid/types.ts";
 import { sameRung, baseQty } from "../src/lib/grid/math.ts";
@@ -349,6 +351,7 @@ type Book = {
   market: MarketProfile;
   engine: EngineState;
   mark: number;
+  markAt: number;
   live: LiveAccount | null;
   owned: Owned;
   lastManualSkip: number;
@@ -424,9 +427,8 @@ function makeBook(market: MarketProfile): Book {
   if (reliefQty > 0 && reliefPrice > 0 && Number.isFinite(reliefBaseline)) {
     engine.relief = { qty: reliefQty, baselinePos: reliefBaseline, price: reliefPrice };
   }
-  if (savedM?.upProbe) engine.upProbe = true;
   const persisted = loadOwned()[market.symbol] ?? emptyOwned();
-  return { market, engine, mark: 0, live: null, owned: persisted, lastManualSkip: -1, workingAll: [], manuals: [], giveUp: new Set() };
+  return { market, engine, mark: 0, markAt: 0, live: null, owned: persisted, lastManualSkip: -1, workingAll: [], manuals: [], giveUp: new Set() };
 }
 
 const books = profiles.map(makeBook);
@@ -593,6 +595,28 @@ function drainAndSend() {
     });
 }
 
+async function pullMark(book: Book): Promise<void> {
+  try {
+    const mark = await fetchMark(book.market.marketId);
+    if (mark > 0) {
+      book.mark = mark;
+      book.markAt = Date.now();
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!message.includes("cooldown")) log(`${book.market.symbol} mark skip ${message}`);
+  }
+}
+
+async function pullLive(book: Book): Promise<void> {
+  try {
+    await refreshLive(book);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!message.includes("cooldown")) log(`${book.market.symbol} account skip ${message}`);
+  }
+}
+
 async function tick() {
   if (stopped) return;
   if (busy) {
@@ -603,8 +627,8 @@ async function tick() {
   try {
     const poll = restReady() && (wantOrderPoll || now - lastAccount > 15_000);
     for (const book of books) {
-      book.mark = await fetchMark(book.market.marketId);
-      if (poll) await refreshLive(book);
+      await pullMark(book);
+      if (poll) await pullLive(book);
     }
     if (poll) {
       wantOrderPoll = false;
@@ -613,14 +637,15 @@ async function tick() {
       lastError = null;
     }
     for (const book of books) {
-      if (book.mark > 0) {
-        step(book.engine, {
-          now,
-          mark: book.mark,
-          live: book.live,
-        });
+      const markAge = book.markAt > 0 ? now - book.markAt : Number.POSITIVE_INFINITY;
+      if (!(book.mark > 0) || markAge > 60_000) continue;
+      if (WANT_ARM && !book.engine.config.armed) setArmed(book.engine, true);
+      step(book.engine, {
+        now,
+        mark: book.mark,
+        live: book.live,
+      });
         if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length) saveSettings(book);
-      }
     }
     flushOrderLog();
     drainAndSend();
@@ -633,8 +658,11 @@ async function tick() {
           .map((o) => `${o.side} ${o.price.toFixed(m.priceDecimals)}`)
           .join(" · ");
         const lf = book.engine.lastFillPrice;
+        const age = book.markAt > 0 ? Math.round((now - book.markAt) / 1000) : -1;
+        const cap = buyCapUsd(book.engine);
+        const used = buyUsedUsd(book.engine);
         log(
-          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
+          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% cap ${used.toFixed(0)}/${cap.toFixed(0)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
         );
       }
     }
@@ -943,12 +971,19 @@ async function main() {
   for (;;) {
     if (stopped) return;
     try {
+      let ready = 0;
       for (const book of books) {
-        await refreshLive(book);
-        book.mark = await fetchMark(book.market.marketId);
+        await pullLive(book);
+        await pullMark(book);
+        if (book.mark > 0 && book.live) ready += 1;
       }
+      if (ready === 0) throw new Error("no book has a mark and an account yet");
       applySharedMargin();
       for (const book of books) {
+        if (!(book.mark > 0) || !book.live) {
+          log(`${book.market.symbol} waiting for mark/account — other books still step`);
+          continue;
+        }
         step(book.engine, {
           now: Date.now(),
           mark: book.mark,

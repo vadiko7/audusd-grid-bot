@@ -72,23 +72,23 @@ describe("geometry", () => {
     assert.equal(baseQty(0.71575, 50), 69.9);
   });
 
-  it("builds ±1 geometric steps from 0.10% factor", () => {
+  it("builds ±1 geometric steps from 0.05% factor", () => {
     const p = 0.71575;
-    assert.equal(upLevel(p, DEFAULT_FACTOR), roundPrice(p * 1.001));
-    assert.equal(downLevel(p, DEFAULT_FACTOR), roundPrice(p / 1.001));
+    assert.equal(upLevel(p, DEFAULT_FACTOR), roundPrice(p * 1.0005));
+    assert.equal(downLevel(p, DEFAULT_FACTOR), roundPrice(p / 1.0005));
   });
 
   it("TP side is 1.1 entry steps (sell for longs, buy for shorts)", () => {
     const p = 0.71575;
     const aud = levelsFromAnchor(p, AUDUSD, AUDUSD.defaultFactor);
-    assert.equal(aud.sell, roundPrice(p * 1.001));
-    assert.equal(aud.buy, roundPrice(p / 1.001 ** 1.1));
+    assert.equal(aud.sell, roundPrice(p * 1.0005));
+    assert.equal(aud.buy, roundPrice(p / 1.0005 ** 1.1));
     const gas = levelsFromAnchor(2.9, NATGAS, NATGAS.defaultFactor);
-    assert.equal(gas.buy, roundPrice(2.9 / 1.015, 4));
-    assert.equal(gas.sell, roundPrice(2.9 * 1.015 ** 1.1, 4));
+    assert.equal(gas.buy, roundPrice(2.9 / 1.0075, 4));
+    assert.equal(gas.sell, roundPrice(2.9 * 1.0075 ** 1.1, 4));
     const spx = levelsFromAnchor(140, SPCX, SPCX.defaultFactor);
-    assert.equal(spx.buy, roundPrice(140 / 1.01, 2));
-    assert.equal(spx.sell, roundPrice(140 * 1.01 ** 1.1, 2));
+    assert.equal(spx.buy, roundPrice(140 / 1.005, 2));
+    assert.equal(spx.sell, roundPrice(140 * 1.005 ** 1.1, 2));
   });
 
   it("every book uses proximity = 1.25 × spacing", () => {
@@ -108,23 +108,23 @@ describe("regime / spacing", () => {
     assert.equal(classifyRegime(1.3), "extreme");
   });
 
-  it("clamps dynamic spacing to the locked 0.10%", () => {
-    assert.equal(spacingFromAtr(0.1), 0.1);
-    assert.equal(spacingFromAtr(1.0), 0.1);
-    assert.equal(spacingFromAtr(2.0), 0.1);
+  it("clamps dynamic spacing to the locked 0.05%", () => {
+    assert.equal(spacingFromAtr(0.1), 0.05);
+    assert.equal(spacingFromAtr(1.0), 0.05);
+    assert.equal(spacingFromAtr(2.0), 0.05);
   });
 });
 
 describe("impulse", () => {
-  it("triggers buy on +0.28% and cools under 70% of a rung", () => {
-    assert.equal(nextImpulse("none", 0.28), "buy");
-    assert.equal(nextImpulse("buy", 0.06), "none");
-    assert.equal(nextImpulse("none", -0.28), "sell");
-    assert.equal(nextImpulse("sell", -0.05), "none");
+  it("triggers buy on +0.14% and cools under 70% of a rung", () => {
+    assert.equal(nextImpulse("none", 0.14), "buy");
+    assert.equal(nextImpulse("buy", 0.03), "none");
+    assert.equal(nextImpulse("none", -0.14), "sell");
+    assert.equal(nextImpulse("sell", -0.03), "none");
   });
 
   it("holds impulse between trigger and cool", () => {
-    assert.equal(nextImpulse("buy", 0.15), "buy");
+    assert.equal(nextImpulse("buy", 0.08), "buy");
   });
 
   it("excursion ignores the clock and cools on a retrace", () => {
@@ -929,7 +929,7 @@ describe("engine cycle", () => {
     assert.ok(prices.includes(expectedSell));
   });
 
-  it("NATGAS accumulate: seeds −1 from mark at 1.5%, TP reduce-only", () => {
+  it("NATGAS accumulate: seeds −1 from mark at 0.75%, TP reduce-only", () => {
     const s = createInitialState({ market: NATGAS, startingEquity: 2000 });
     setArmed(s, true);
     run(s, 2.85, 1_000);
@@ -1090,11 +1090,12 @@ describe("engine cycle", () => {
     setArmed(s, true);
     run(s, 0.68, t0 + 50_000);
     assert.equal(s.impulse, "sell");
-    run(s, 0.681, t0 + 52_000);
+    const cooled = 0.6804;
+    run(s, cooled, t0 + 52_000);
     assert.equal(s.impulse, "none");
-    const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "buy" && Math.abs(o.price - 0.681) < 1e-6);
+    const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "buy" && Math.abs(o.price - cooled) < 1e-6);
     assert.ok(bunch, "3-ticket book still bunches 1+ lvl and leaves 1");
-    assert.ok(bunch.qty + 0.2 >= baseQty(0.681));
+    assert.ok(bunch.qty + 0.2 >= baseQty(cooled));
     assert.ok(bunch.qty <= 2 * baseQty(0.68) + 1e-6);
   });
 
@@ -1106,7 +1107,7 @@ describe("engine cycle", () => {
     s.lastFillAt = t0;
     s.position = { size: -baseQty(0.7), entry: 0.7 };
     setArmed(s, true);
-    const near = 0.73 * (1 - 0.0015);
+    const near = 0.73 * (1 - 0.0006);
     const live = liveAccount({
       equity: 5000,
       position: { size: -35, entry: 0.7 },
@@ -1295,7 +1296,7 @@ describe("SPCX accumulate", () => {
     assert.ok(again > 0);
     step(s, {
       now: t0 + 52_000,
-      mark: 141.6,
+      mark: 142.35,
       live: liveAccount({
         equity: 2000,
         position: { size: 4, entry: 138 },
@@ -1483,9 +1484,9 @@ describe("SPCX accumulate", () => {
     });
     step(s, { now: t0 + 50_000, mark: dumped, live });
     assert.equal(s.impulse, "sell");
-    const bounced = roundPrice(dumped * 1.0055, NATGAS.priceDecimals);
+    const bounced = roundPrice(dumped * 1.003, NATGAS.priceDecimals);
     step(s, { now: t0 + 52_000, mark: bounced, live });
-    assert.equal(s.impulse, "none", "0.55% bounce cools NATGAS (cool 0.5%) without starting UP");
+    assert.equal(s.impulse, "none", "0.30% bounce cools NATGAS (cool 0.25%) without starting UP");
     const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "buy");
     assert.ok(bunch, "1 missed rung must bunch");
     assert.ok(Math.abs(bunch.price - bounced) < 0.02);
@@ -1871,15 +1872,15 @@ describe("SPCX accumulate", () => {
     assert.ok(sell2.qty * sell2.price >= 20 - 1);
   });
 
-  it("TSLA uses 0.75% factor and same accumulate cap", () => {
-    assert.equal(TSLA.defaultFactor, 1.0075);
+  it("TSLA uses 0.375% factor and same accumulate cap", () => {
+    assert.equal(TSLA.defaultFactor, 1.00375);
     assert.equal(TSLA.tpSteps, 1.1);
-    assert.equal(TSLA.impulseCoolPct, 0.525);
-    assert.equal(TSLA.proximityMinPct, 0.9375);
+    assert.equal(TSLA.impulseCoolPct, 0.2625);
+    assert.equal(TSLA.proximityMinPct, 0.46875);
     assert.equal(TSLA.proximityMult, 1.25);
     const p = 350;
-    assert.equal(upLevel(p, TSLA.defaultFactor, TSLA.priceDecimals), roundPrice(p * 1.0075, 2));
-    assert.equal(levelsFromAnchor(p, TSLA, TSLA.defaultFactor).sell, roundPrice(p * 1.0075 ** 1.1, 2));
+    assert.equal(upLevel(p, TSLA.defaultFactor, TSLA.priceDecimals), roundPrice(p * 1.00375, 2));
+    assert.equal(levelsFromAnchor(p, TSLA, TSLA.defaultFactor).sell, roundPrice(p * 1.00375 ** 1.1, 2));
     const s = createInitialState({ market: TSLA, startingEquity: 500 });
     s.lastFillPrice = 350;
     s.lastFillAt = 1;
@@ -1900,20 +1901,20 @@ describe("SPCX accumulate", () => {
     assert.ok(s.actions.some((a) => a.type === "place" && a.side === "sell" && a.reduceOnly));
   });
 
-  it("ETH uses 0.80% / 50x accumulate, $25 ticket, 1.1-step TP", () => {
+  it("ETH uses 0.40% / 50x accumulate, $25 ticket, 1.1-step TP", () => {
     assert.equal(ETH.marketId, 0);
     assert.equal(ETH.maxLeverage, 50);
     assert.equal(ETH.orderNotional, 25);
-    assert.equal(ETH.defaultFactor, 1.008);
-    assert.equal(ETH.impulseTriggerPct, 1.25);
-    assert.equal(ETH.impulseCoolPct, 0.56);
+    assert.equal(ETH.defaultFactor, 1.004);
+    assert.equal(ETH.impulseTriggerPct, 0.625);
+    assert.equal(ETH.impulseCoolPct, 0.28);
     assert.equal(ETH.buyCapEquityMult, 3);
-    assert.equal(ETH.proximityMinPct, 1.0);
+    assert.equal(ETH.proximityMinPct, 0.5);
     assert.equal(ETH.proximityMult, 1.25);
     const p = 2483.42;
     const lv = levelsFromAnchor(p, ETH, ETH.defaultFactor);
-    assert.equal(lv.buy, roundPrice(p / 1.008, 2));
-    assert.equal(lv.sell, roundPrice(p * 1.008 ** 1.1, 2));
+    assert.equal(lv.buy, roundPrice(p / 1.004, 2));
+    assert.equal(lv.sell, roundPrice(p * 1.004 ** 1.1, 2));
     const s = createInitialState({ market: ETH, startingEquity: 500 });
     setArmed(s, true);
     step(s, {
@@ -1930,18 +1931,18 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell"));
   });
 
-  it("GEV uses 0.80% / 10x accumulate, $25 ticket, 1-decimal price", () => {
+  it("GEV uses 0.40% / 10x accumulate, $25 ticket, 1-decimal price", () => {
     assert.equal(GEV.marketId, 218);
     assert.equal(GEV.maxLeverage, 10);
     assert.equal(GEV.orderNotional, 25);
-    assert.equal(GEV.defaultFactor, 1.008);
-    assert.equal(GEV.impulseCoolPct, 0.56);
+    assert.equal(GEV.defaultFactor, 1.004);
+    assert.equal(GEV.impulseCoolPct, 0.28);
     assert.equal(GEV.priceDecimals, 1);
-    assert.equal(GEV.proximityMinPct, 1.0);
+    assert.equal(GEV.proximityMinPct, 0.5);
     const p = 953.8;
     const lv = levelsFromAnchor(p, GEV, GEV.defaultFactor);
-    assert.equal(lv.buy, roundPrice(p / 1.008, 1));
-    assert.equal(lv.sell, roundPrice(p * 1.008 ** 1.1, 1));
+    assert.equal(lv.buy, roundPrice(p / 1.004, 1));
+    assert.equal(lv.sell, roundPrice(p * 1.004 ** 1.1, 1));
     const s = createInitialState({ market: GEV, startingEquity: 500 });
     setArmed(s, true);
     step(s, {
@@ -1958,18 +1959,18 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell"));
   });
 
-  it("XAU uses 0.50% / 25x accumulate, $25 ticket, impulse 0.65/0.20", () => {
+  it("XAU uses 0.25% / 25x accumulate, $25 ticket, impulse 0.325/0.175", () => {
     assert.equal(XAU.marketId, 92);
     assert.equal(XAU.maxLeverage, 25);
     assert.equal(XAU.orderNotional, 25);
-    assert.equal(XAU.defaultFactor, 1.005);
-    assert.equal(XAU.impulseTriggerPct, 0.65);
-    assert.equal(XAU.impulseCoolPct, 0.35);
+    assert.equal(XAU.defaultFactor, 1.0025);
+    assert.equal(XAU.impulseTriggerPct, 0.325);
+    assert.equal(XAU.impulseCoolPct, 0.175);
     assert.equal(XAU.buyCapEquityMult, 3);
     const p = 4424.04;
     const lv = levelsFromAnchor(p, XAU, XAU.defaultFactor);
-    assert.equal(lv.buy, roundPrice(p / 1.005, 2));
-    assert.equal(lv.sell, roundPrice(p * 1.005 ** 1.1, 2));
+    assert.equal(lv.buy, roundPrice(p / 1.0025, 2));
+    assert.equal(lv.sell, roundPrice(p * 1.0025 ** 1.1, 2));
     const s = createInitialState({ market: XAU, startingEquity: 500 });
     setArmed(s, true);
     step(s, {
@@ -1986,18 +1987,18 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell"));
   });
 
-  it("BTC uses 0.60% / 50x accumulate, $25 ticket, impulse 1.00/0.30", () => {
+  it("BTC uses 0.30% / 50x accumulate, $25 ticket, impulse 0.50/0.21", () => {
     assert.equal(BTC.marketId, 1);
     assert.equal(BTC.maxLeverage, 50);
     assert.equal(BTC.orderNotional, 25);
-    assert.equal(BTC.defaultFactor, 1.006);
-    assert.equal(BTC.impulseTriggerPct, 1.0);
-    assert.equal(BTC.impulseCoolPct, 0.42);
+    assert.equal(BTC.defaultFactor, 1.003);
+    assert.equal(BTC.impulseTriggerPct, 0.5);
+    assert.equal(BTC.impulseCoolPct, 0.21);
     assert.equal(BTC.priceDecimals, 1);
     const p = 78778.7;
     const lv = levelsFromAnchor(p, BTC, BTC.defaultFactor);
-    assert.equal(lv.buy, roundPrice(p / 1.006, 1));
-    assert.equal(lv.sell, roundPrice(p * 1.006 ** 1.1, 1));
+    assert.equal(lv.buy, roundPrice(p / 1.003, 1));
+    assert.equal(lv.sell, roundPrice(p * 1.003 ** 1.1, 1));
     const s = createInitialState({ market: BTC, startingEquity: 500 });
     setArmed(s, true);
     step(s, {
@@ -2072,11 +2073,11 @@ describe("SPCX accumulate", () => {
     assert.ok(s.actions.some((a) => a.type === "place" && a.side === "buy" && Math.abs(a.price - buy) < 1e-6));
   });
 
-  it("TP sell is 1.1% above lastFill, entry buy stays at 1.0%", () => {
+  it("TP sell is 1.1 entry steps above lastFill", () => {
     const last = 140;
     const lv = levelsFromAnchor(last, SPCX, SPCX.defaultFactor);
-    assert.equal(lv.sell, roundPrice(last * 1.011, 2));
-    assert.equal(lv.buy, roundPrice(last / 1.01, 2));
+    assert.equal(lv.sell, roundPrice(last * SPCX.defaultFactor ** 1.1, 2));
+    assert.equal(lv.buy, roundPrice(last / SPCX.defaultFactor, 2));
     const s = createInitialState({ market: SPCX, startingEquity: 5000 });
     s.lastFillPrice = last;
     s.lastFillAt = 1;

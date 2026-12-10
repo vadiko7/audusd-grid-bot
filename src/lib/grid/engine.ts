@@ -1752,41 +1752,10 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
   );
 }
 
-function maybePlaceImpulseUpBuy(state: EngineState) {
-  if (!state.config.armed || state.impulse !== "buy" || !isAccumulate(state)) return;
-  if (state.upProbe || state.accountSource === "none") return;
-  if (state.position.size < -1e-9) {
-    state.upProbe = true;
-    return;
-  }
-  const pct = impulseMovePct(state);
-  if (!underBuyCap(state)) {
-    state.upProbe = true;
-    pushLog(state, "impulse", `impulse-up buy skipped — buy cap (Δ ${pct.toFixed(3)}%)`);
-    return;
-  }
-  const m = state.config.market;
-  const price = roundPrice(state.mark, m.priceDecimals);
-  let qty = baseQty(price, state.config.orderNotional, m.sizeDecimals);
-  qty = liftQtyToMins(state, qty, price);
-  const placed = placeLimit(state, "buy", price, "impulse-up 1× ticket", {
-    qty,
-    allowExtra: true,
-    allowImpulse: true,
-    holdUntilFill: true,
-    impulseProbe: true,
-  });
-  state.upProbe = true;
-  if (!placed) return;
-  const buy = [...state.orders].reverse().find((o) => o.side === "buy" && sameRung(o.price, price, state.factor));
-  const buyQty = buy?.qty ?? qty;
-  pushLog(
-    state,
-    "impulse",
-    `impulse-up BUY ${price.toFixed(m.priceDecimals)} × ${buyQty.toFixed(m.sizeDecimals)} — one ticket on the rip (Δ ${pct.toFixed(3)}%)`,
-  );
+function placeImpulseUpSell(state: EngineState, buyPx: number, pct: number) {
   if (!(state.position.size > 1e-12)) return;
-  const sellPx = upLevel(price, tpFactorOf(m, state.factor), m.priceDecimals);
+  const m = state.config.market;
+  const sellPx = upLevel(buyPx, tpFactorOf(m, state.factor), m.priceDecimals);
   let sellQty = baseQty(sellPx, state.config.orderNotional, m.sizeDecimals);
   sellQty = liftQtyToMins(state, sellQty, sellPx);
   sellQty = roundQty(Math.min(sellQty, state.position.size), m.sizeDecimals);
@@ -1806,8 +1775,48 @@ function maybePlaceImpulseUpBuy(state: EngineState) {
   pushLog(
     state,
     "impulse",
-    `impulse-up SELL ${sellPx.toFixed(m.priceDecimals)} reduce-only above the buy ${price.toFixed(m.priceDecimals)} (Δ ${pct.toFixed(3)}%)`,
+    `impulse-up SELL ${sellPx.toFixed(m.priceDecimals)} reduce-only above the buy ${buyPx.toFixed(m.priceDecimals)} (Δ ${pct.toFixed(3)}%)`,
   );
+}
+
+function maybePlaceImpulseUpBuy(state: EngineState) {
+  if (!state.config.armed || state.impulse !== "buy" || !isAccumulate(state)) return;
+  if (state.upProbe || state.accountSource === "none") return;
+  if (state.position.size < -1e-9) {
+    state.upProbe = true;
+    return;
+  }
+  const pct = impulseMovePct(state);
+  const m = state.config.market;
+  const price = roundPrice(state.mark, m.priceDecimals);
+  if (!underBuyCap(state)) {
+    state.upProbe = true;
+    pushLog(state, "impulse", `impulse-up buy skipped — buy cap (Δ ${pct.toFixed(3)}%)`);
+    placeImpulseUpSell(state, price, pct);
+    return;
+  }
+  let qty = baseQty(price, state.config.orderNotional, m.sizeDecimals);
+  qty = liftQtyToMins(state, qty, price);
+  const placed = placeLimit(state, "buy", price, "impulse-up 1× ticket", {
+    qty,
+    allowExtra: true,
+    allowImpulse: true,
+    holdUntilFill: true,
+    impulseProbe: true,
+  });
+  state.upProbe = true;
+  if (!placed) {
+    placeImpulseUpSell(state, price, pct);
+    return;
+  }
+  const buy = [...state.orders].reverse().find((o) => o.side === "buy" && sameRung(o.price, price, state.factor));
+  const buyQty = buy?.qty ?? qty;
+  pushLog(
+    state,
+    "impulse",
+    `impulse-up BUY ${price.toFixed(m.priceDecimals)} × ${buyQty.toFixed(m.sizeDecimals)} — one ticket on the rip (Δ ${pct.toFixed(3)}%)`,
+  );
+  placeImpulseUpSell(state, price, pct);
 }
 
 function maybePlaceCapRelief(state: EngineState) {

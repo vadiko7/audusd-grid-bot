@@ -130,7 +130,7 @@ export const NATGAS: MarketProfile = {
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
   minBaseAmount: 2,
-  weight: 0.081,
+  weight: 0.075,
   bandLow: 0.06,
   bandHigh: 0.12,
 };
@@ -172,7 +172,7 @@ export const SPCX: MarketProfile = {
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
   minBaseAmount: 0.035,
-  weight: 0.198,
+  weight: 0.185,
   bandLow: 0.18,
   bandHigh: 0.28,
 };
@@ -212,7 +212,7 @@ export const TSLA: MarketProfile = {
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
   minBaseAmount: 0.015,
-  weight: 0.117,
+  weight: 0.110,
   bandLow: 0.1,
   bandHigh: 0.17,
 };
@@ -254,7 +254,7 @@ export const ETH: MarketProfile = {
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
   minBaseAmount: 0.002,
-  weight: 0.063,
+  weight: 0.060,
   bandLow: 0.05,
   bandHigh: 0.1,
 };
@@ -296,7 +296,7 @@ export const GEV: MarketProfile = {
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
   minBaseAmount: 0.0055,
-  weight: 0.18,
+  weight: 0.170,
   bandLow: 0.16,
   bandHigh: 0.24,
 };
@@ -338,7 +338,7 @@ export const XAU: MarketProfile = {
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
   minBaseAmount: 0.0015,
-  weight: 0.162,
+  weight: 0.150,
   bandLow: 0.14,
   bandHigh: 0.23,
 };
@@ -380,9 +380,51 @@ export const BTC: MarketProfile = {
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
   minBaseAmount: 0.00007,
-  weight: 0.099,
+  weight: 0.095,
   bandLow: 0.08,
   bandHigh: 0.15,
+};
+
+/** ANT long accumulate — $25, 0.50% entry, 10x, sleeve 5.5%, cap 3× sleeve */
+export const ANT: MarketProfile = {
+  symbol: "ANT",
+  marketId: 10902,
+  prefer: "long",
+  strategy: "accumulate",
+  maxLeverage: 10,
+  orderNotional: 25,
+  priceDecimals: 2,
+  sizeDecimals: 4,
+  defaultSpacingPct: 0.5,
+  defaultFactor: 1.005,
+  tpSteps: 1.1,
+  tpFactor: 1.0055,
+  atrSpacingMult: 0.55,
+  spacingMinPct: 0.5,
+  spacingMaxPct: 0.5,
+  spacingChangeThresholdPct: 0.15,
+  lowSpacingPct: 0.5,
+  highSpacingPct: 0.5,
+  regimeLow: 2.5,
+  regimeHigh: 5.0,
+  regimeExtreme: 8.0,
+  impulseTriggerPct: 0.7,
+  impulseCoolPct: 0.2,
+  impulseWindowMs: 50_000,
+  proximityMult: 1.7,
+  proximityMinPct: 0.85,
+  proximityMaxPct: 0.85,
+  adverseSteps: 8,
+  baseCycleMs: 2_000,
+  elevatedCycleMs: 250,
+  buyCapEquityMult: 3,
+  harvestSellFrac: 0.25,
+  reloadSellFrac: 0.9,
+  minQuoteNotional: 13,
+  minBaseAmount: 0.1,
+  weight: 0.055,
+  bandLow: 0.05,
+  bandHigh: 0.08,
 };
 
 export const MARKETS: Record<string, MarketProfile> = {
@@ -394,17 +436,18 @@ export const MARKETS: Record<string, MarketProfile> = {
   GEV,
   XAU,
   BTC,
+  ANT,
 };
 
 export function parseMarkets(raw: string | undefined): MarketProfile[] {
-  const names = (raw || "NATGAS,SPCX,TSLA,ETH,GEV,XAU,BTC")
+  const names = (raw || "NATGAS,SPCX,TSLA,ETH,GEV,XAU,BTC,ANT")
     .split(",")
     .map((s) => s.trim().toUpperCase())
     .filter(Boolean);
   const out: MarketProfile[] = [];
   for (const name of names) {
     const m = MARKETS[name];
-    if (!m) throw new Error(`unknown market ${name} (AUDUSD, NATGAS, SPCX, TSLA, ETH, GEV, XAU, BTC)`);
+    if (!m) throw new Error(`unknown market ${name} (AUDUSD, NATGAS, SPCX, TSLA, ETH, GEV, XAU, BTC, ANT)`);
     if (!out.some((x) => x.symbol === m.symbol)) out.push(m);
   }
   if (out.length === 0) throw new Error("MARKETS is empty");

@@ -360,20 +360,8 @@ type Book = {
   giveUp: Set<string>;
 };
 
-function overlayMarket(base: MarketProfile, savedM: SavedSettings["markets"] extends infer T ? T extends Record<string, infer V> ? V : never : never): MarketProfile {
-  const m = { ...base };
-  const w = Number(savedM?.weight);
-  if (Number.isFinite(w) && w > 0 && w < 1) m.weight = w;
-  const lo = Number(savedM?.band_low);
-  if (Number.isFinite(lo) && lo >= 0 && lo < 1) m.bandLow = lo;
-  const hi = Number(savedM?.band_high);
-  if (Number.isFinite(hi) && hi >= 0 && hi < 1) m.bandHigh = hi;
-  return m;
-}
-
 function makeBook(market: MarketProfile): Book {
   const savedM = saved.markets?.[market.symbol];
-  market = overlayMarket(market, savedM);
   const savedN =
     parseNotional(savedM?.ticket) ??
     parseNotional(savedM?.orderNotional) ??

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AUDUSD, BTC, ETH, GEV, MARKETS, NATGAS, SPCX, TSLA, XAU } from "./markets.ts";
+import { ANT, AUDUSD, BTC, ETH, GEV, MARKETS, NATGAS, SPCX, TSLA, XAU } from "./markets.ts";
 import { DEFAULT_FACTOR, DEFAULT_SPACING_PCT, ORDER_NOTIONAL } from "./constants.ts";
 import {
   createInitialState,
@@ -91,9 +91,10 @@ describe("geometry", () => {
     assert.equal(spx.sell, roundPrice(140 * 1.005 ** 1.1, 2));
   });
 
-  it("every book uses proximity = 1.25 × spacing", () => {
+  it("every book uses proximity = its multiple × spacing", () => {
     for (const m of Object.values(MARKETS)) {
-      assert.equal(m.proximityMult, 1.25, m.symbol);
+      const mult = m.symbol === "ANT" ? 1.7 : 1.25;
+      assert.equal(m.proximityMult, mult, m.symbol);
       assert.equal(m.proximityMinPct, m.proximityMult * m.defaultSpacingPct, m.symbol);
       assert.equal(m.proximityMaxPct, m.proximityMinPct, m.symbol);
     }
@@ -2106,15 +2107,38 @@ describe("portfolio sleeves", () => {
       .filter((m) => m.weight)
       .reduce((a, m) => a + (m.weight ?? 0), 0);
     assert.ok(Math.abs(sum - 0.9) < 1e-9);
-    assert.equal(SPCX.weight, 0.198);
+    assert.equal(SPCX.weight, 0.185);
     assert.equal(SPCX.bandLow, 0.18);
     assert.equal(SPCX.bandHigh, 0.28);
+    assert.equal(ANT.weight, 0.055);
+    assert.equal(NATGAS.weight, 0.075);
+    assert.equal(GEV.weight, 0.17);
+    assert.equal(XAU.weight, 0.15);
+    assert.equal(TSLA.weight, 0.11);
+    assert.equal(BTC.weight, 0.095);
+    assert.equal(ETH.weight, 0.06);
     const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
     s.accountSource = "sim";
     s.accountEquity = 10_000;
     s.mark = 150;
-    assert.equal(Math.round(sleeveUsd(s)), 1980);
-    assert.equal(Math.round(buyCapUsd(s)), 5940);
+    assert.equal(Math.round(sleeveUsd(s)), 1850);
+    assert.equal(Math.round(buyCapUsd(s)), 5550);
+  });
+
+  it("ANT uses 0.50% / 10x, impulse 0.70/0.20, proximity 0.85", () => {
+    assert.equal(ANT.marketId, 10902);
+    assert.equal(ANT.maxLeverage, 10);
+    assert.equal(ANT.orderNotional, 25);
+    assert.equal(ANT.defaultSpacingPct, 0.5);
+    assert.equal(ANT.impulseTriggerPct, 0.7);
+    assert.equal(ANT.impulseCoolPct, 0.2);
+    assert.equal(ANT.proximityMinPct, 0.85);
+    assert.equal(ANT.minBaseAmount, 0.1);
+    assert.equal(ANT.bandLow, 0.05);
+    const p = 118.4;
+    const lv = levelsFromAnchor(p, ANT, ANT.defaultFactor);
+    assert.equal(lv.buy, roundPrice(p / 1.005, 2));
+    assert.equal(lv.sell, roundPrice(p * 1.005 ** 1.1, 2));
   });
 
   it("underweight snaps highest_lvl to mark and sells 25%", () => {

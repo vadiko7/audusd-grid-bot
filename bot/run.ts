@@ -16,7 +16,7 @@ import {
   buyUsedUsd,
 } from "../src/lib/grid/engine.ts";
 import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent } from "../src/lib/grid/types.ts";
-import { sameRung, baseQty } from "../src/lib/grid/math.ts";
+import { baseQty } from "../src/lib/grid/math.ts";
 import { fetchAccount, fetchActiveOrders, fetchMark, restBlockedFor, restReady, sendTx } from "./rest.ts";
 import { createAuthToken, dropSigner, refreshNonce, signCreateLimit, type LighterCreds } from "./signer.ts";
 
@@ -208,21 +208,12 @@ function adoptOrders(book: Book, liveOrders: GridOrder[]) {
   const ids = new Map(book.owned.ids.map((x) => [x.id, x.at]));
   const clients = new Map(book.owned.clients.map((x) => [x.n, x.at]));
   const skip = new Map(book.owned.skip.map((x) => [x.id, x.at]));
-  const pending = book.engine.orders.filter((o) => o.id.startsWith("pending:"));
   const liveByClient = new Map<number, number>();
   for (const o of liveOrders) {
     if (o.clientOrderIndex == null) continue;
     liveByClient.set(o.clientOrderIndex, (liveByClient.get(o.clientOrderIndex) ?? 0) + 1);
   }
   for (const o of liveOrders) {
-    if (ids.has(o.id)) {
-      ids.set(o.id, now);
-      continue;
-    }
-    if (skip.has(o.id)) {
-      skip.set(o.id, now);
-      continue;
-    }
     const sized = gridSized(
       o,
       book.engine.config.orderNotional,
@@ -230,17 +221,22 @@ function adoptOrders(book: Book, liveOrders: GridOrder[]) {
       [1, book.market.harvestSellFrac ?? 0.25, book.market.reloadSellFrac ?? 0.9],
       book.market.minQuoteNotional ?? 13,
     );
-    const pendingHit = pending.some(
-      (p) => p.side === o.side && sameRung(p.price, o.price, book.engine.factor) && Math.abs(p.qty - o.qty) / Math.max(p.qty, 1e-9) <= 0.3,
-    );
-    const clientHit =
-      sized &&
-      o.clientOrderIndex != null &&
-      clients.has(o.clientOrderIndex) &&
-      (liveByClient.get(o.clientOrderIndex) ?? 0) === 1;
-    if ((pendingHit && sized) || clientHit) {
+    if (ids.has(o.id)) {
       ids.set(o.id, now);
-      if (o.clientOrderIndex != null) clients.set(o.clientOrderIndex, now);
+      skip.delete(o.id);
+      continue;
+    }
+    // Ticket / 25% / 90% clips are this bot's, even if an earlier poll parked them in skip.
+    // Odd-size manuals stay skipped and are never cancelled.
+    if (sized) {
+      if (skip.has(o.id)) {
+        log(`${book.market.symbol} adopt ${o.id} ${o.side} ${o.price} — grid-sized, was skipped`);
+      }
+      skip.delete(o.id);
+      ids.set(o.id, now);
+      if (o.clientOrderIndex != null && (liveByClient.get(o.clientOrderIndex) ?? 0) === 1) {
+        clients.set(o.clientOrderIndex, now);
+      }
       continue;
     }
     skip.set(o.id, now);

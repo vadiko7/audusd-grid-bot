@@ -644,6 +644,10 @@ function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungO
   return state.orders.some((o) => {
     if (side && o.side !== side) return false;
     if (sameRung(o.price, target, state.factor)) return true;
+    // A hold sitting on the ±1 price (tighter than one rung) is that level, not a second order.
+    if (!opts?.rungOnly && isHoldOrder(o) && isAccumulate(state) && stepsAway(o.price, target, state.factor) < 0.5) {
+      return true;
+    }
     if (opts?.rungOnly || isHoldOrder(o)) return false;
     if (!isMineOrder(o)) return false;
     return isAccumulate(state) && inProximity(o.price, target, prox);
@@ -1234,10 +1238,12 @@ function cancelAll(state: EngineState, reason: string) {
 
 function dropOrder(state: EngineState, order: GridOrder, why: string) {
   if (!isMineOrder(order)) return;
-  if (isHoldOrder(order) && !/disarm|flatten/i.test(why)) {
+  const releaseHold = /disarm|flatten|proximity/i.test(why);
+  if (isHoldOrder(order) && !releaseHold) {
     pushLog(state, "info", `hold ${order.side.toUpperCase()} ${order.price.toFixed(state.config.market.priceDecimals)} — leave until fill (${why})`);
     return;
   }
+  if (isHoldOrder(order) || releaseHold) forgetOpenHold(state, order);
   if (state.cancelledIds.includes(order.id)) return;
   state.cancelledIds.push(order.id);
   emit(state, {
@@ -1267,6 +1273,117 @@ function accumulateTargets(state: EngineState): { side: Side; price: number }[] 
   return out;
 }
 
+function pricesTooClose(a: number, b: number, prox: number): boolean {
+  return inProximity(a, b, prox) || inProximity(b, a, prox);
+}
+
+function suppressPendingPlace(state: EngineState, order: GridOrder) {
+  if (!order.id.startsWith("pending:")) return;
+  state.actions = state.actions.filter((a) => {
+    if (a.type !== "place") return true;
+    return !(a.side === order.side && sameRung(a.price, order.price, state.factor));
+  });
+}
+
+/**
+ * Idle accumulate books: cancel bot orders (including holds) that sit inside this
+ * market's proximity. Keeps the ±1, impulse probes, one hold about one rung off the
+ * ±1 (the cool bunch), and any hold farther than proximity. Manuals are not mine.
+ */
+function cleanCrowded(state: EngineState) {
+  const prox = accumulateProxPct(state);
+  const targets = accumulateTargets(state);
+  const kept: GridOrder[] = state.orders.filter((o) => !isMineOrder(o));
+  for (const side of ["buy", "sell"] as const) {
+    const target = targets.find((t) => t.side === side)?.price ?? 0;
+    const mine = state.orders.filter((o) => isMineOrder(o) && o.side === side);
+    const nearTarget = (o: GridOrder) => target > 0 && stepsAway(o.price, target, state.factor) < 0.5;
+    const probes = mine.filter((o) => o.impulseProbe);
+    const onTarget = mine.filter((o) => !o.impulseProbe && nearTarget(o));
+    onTarget.sort((a, b) => {
+      if (isHoldOrder(a) !== isHoldOrder(b)) return isHoldOrder(a) ? 1 : -1;
+      const da = target > 0 ? Math.abs(a.price - target) : 0;
+      const db = target > 0 ? Math.abs(b.price - target) : 0;
+      if (Math.abs(da - db) > 1e-12) return da - db;
+      return b.qty - a.qty;
+    });
+    const anchor = onTarget[0];
+    const anchors = anchor ? [anchor, ...probes] : [...probes];
+    const anchorIds = new Set(anchors.map((o) => o.id));
+    const candidates = mine
+      .filter((o) => !anchorIds.has(o.id))
+      .sort((a, b) => {
+        const da = target > 0 ? Math.abs(a.price - target) : Math.abs(a.price - state.mark);
+        const db = target > 0 ? Math.abs(b.price - target) : Math.abs(b.price - state.mark);
+        if (Math.abs(da - db) > 1e-9) return da - db;
+        return b.qty - a.qty;
+      });
+    const blockers = [...anchors];
+    let bunchKept = false;
+    const sideKept = [...anchors];
+    for (const order of candidates) {
+      const steps = target > 0 ? stepsAway(order.price, target, state.factor) : Number.POSITIVE_INFINITY;
+      const bunchSlot = !bunchKept && target > 0 && steps >= 0.7 && steps <= 1.4;
+      const crowded = blockers.some((k) => {
+        if (k.impulseProbe) return sameRung(order.price, k.price, state.factor);
+        return pricesTooClose(order.price, k.price, prox);
+      });
+      if (crowded && !bunchSlot) {
+        suppressPendingPlace(state, order);
+        dropOrder(state, order, `proximity ${prox.toFixed(2)}% — too close on ${side}`);
+        continue;
+      }
+      if (bunchSlot) bunchKept = true;
+      blockers.push(order);
+      sideKept.push(order);
+    }
+    kept.push(...sideKept);
+  }
+  state.orders = kept;
+  const live = new Set(state.orders.map((o) => o.id));
+  state.holdIds = state.holdIds.filter((id) => live.has(id));
+  pruneCrowdedTickets(state, prox, targets);
+}
+
+function pruneCrowdedTickets(
+  state: EngineState,
+  prox: number,
+  targets: { side: Side; price: number }[],
+) {
+  const next: OpenHold[] = [];
+  for (const side of ["buy", "sell"] as const) {
+    const target = targets.find((t) => t.side === side)?.price ?? 0;
+    const tickets = state.openHolds.filter((t) => t.side === side);
+    const keptOrders = state.orders.filter((o) => o.side === side && isMineOrder(o));
+    const bunchies = tickets.filter((t) => {
+      if (!(target > 0)) return false;
+      const steps = stepsAway(t.price, target, state.factor);
+      return steps >= 0.7 && steps <= 1.4;
+    });
+    bunchies.sort(
+      (a, b) =>
+        Math.abs(stepsAway(a.price, target, state.factor) - 1) - Math.abs(stepsAway(b.price, target, state.factor) - 1),
+    );
+    const bunch = bunchies[0];
+    for (const ticket of tickets) {
+      if (keptOrders.some((o) => sameRung(o.price, ticket.price, state.factor))) {
+        next.push(ticket);
+        continue;
+      }
+      if (bunch && ticket === bunch) {
+        next.push(ticket);
+        continue;
+      }
+      const crowded =
+        keptOrders.some((o) => !o.impulseProbe && pricesTooClose(o.price, ticket.price, prox)) ||
+        (bunch != null && ticket !== bunch && pricesTooClose(ticket.price, bunch.price, prox));
+      if (crowded) continue;
+      next.push(ticket);
+    }
+  }
+  state.openHolds = next;
+}
+
 function cleanInvalid(state: EngineState) {
   if (!fillAnchor(state)) return;
   if (isAccumulate(state)) {
@@ -1282,6 +1399,7 @@ function cleanInvalid(state: EngineState) {
       else dropOrder(state, order, `not in allowed set (${allowed.map((t) => `${t.side[0]}${t.price.toFixed(state.config.market.priceDecimals)}`).join(" ") || "none"})`);
     }
     state.orders = keep;
+    cleanCrowded(state);
     return;
   }
   const levels = validLevels(state);

@@ -2219,3 +2219,141 @@ describe("portfolio sleeves", () => {
     assert.ok(s.actions.some((a) => a.type === "place" && a.side === "buy" && Math.abs(a.price - buy) < 1e-6));
   });
 });
+
+describe("proximity leftovers", () => {
+  function ord(
+    id: string,
+    side: "buy" | "sell",
+    price: number,
+    qty: number,
+    extra: Partial<GridOrder> = {},
+  ): GridOrder {
+    return {
+      id,
+      side,
+      price,
+      qty,
+      notional: qty * price,
+      placedAt: 1,
+      mine: true,
+      holdUntilFill: true,
+      ...extra,
+    };
+  }
+
+  it("ANT cancels holds inside 0.85% and keeps the ±1, the one-rung bunch, a far hold, and a manual", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    const last = 121.26;
+    const lv = levelsFromAnchor(last, ANT, ANT.defaultFactor);
+    s.lastFillPrice = last;
+    s.lastFillAt = 1;
+    s.highestLvl = 123;
+    s.position = { size: 5, entry: 119 };
+    setArmed(s, true);
+    const dupHi = roundPrice(lv.buy * 1.0008, ANT.priceDecimals);
+    const dupLo = roundPrice(lv.buy * 0.9992, ANT.priceDecimals);
+    const far = roundPrice(lv.buy * 0.97, ANT.priceDecimals);
+    const sellDup = roundPrice(lv.sell * 1.001, ANT.priceDecimals);
+    const orders = [
+      ord("bid-lvl", "buy", lv.buy, 0.21, { holdUntilFill: false }),
+      ord("bid-dup-a", "buy", dupHi, 0.21),
+      ord("bid-dup-b", "buy", dupLo, 0.21),
+      ord("bid-bunch", "buy", last, 0.42),
+      ord("bid-far", "buy", far, 0.21),
+      ord("manual", "buy", 110, 2, { mine: false, holdUntilFill: false, notional: 220 }),
+      ord("ask-lvl", "sell", lv.sell, 0.11, { holdUntilFill: false }),
+      ord("ask-dup", "sell", sellDup, 0.1061),
+    ];
+    step(s, {
+      now: 2_000,
+      mark: last,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 5, entry: 119 },
+        positionNotional: 5 * last,
+        orders,
+      }),
+    });
+    assert.ok(s.orders.some((o) => o.id === "bid-lvl"), "±1 buy stays");
+    assert.ok(s.orders.some((o) => o.id === "bid-bunch"), "one-rung bunch stays even though it is inside 0.85%");
+    assert.ok(s.orders.some((o) => o.id === "bid-far"), "hold outside proximity stays");
+    assert.ok(s.orders.some((o) => o.id === "manual"));
+    assert.ok(s.orders.some((o) => o.id === "ask-lvl"));
+    assert.ok(!s.orders.some((o) => o.id === "bid-dup-a" || o.id === "bid-dup-b" || o.id === "ask-dup"));
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "bid-dup-a"));
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ask-dup"));
+    assert.ok(!s.actions.some((a) => a.type === "cancel" && a.orderId === "manual"));
+    assert.ok(!s.openHolds.some((t) => Math.abs(t.price - dupHi) < 0.02 || Math.abs(t.price - dupLo) < 0.02));
+  });
+
+  it("TSLA uses its own 0.47% proximity, not ANT's 0.85", () => {
+    const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
+    const last = 350;
+    const lv = levelsFromAnchor(last, TSLA, TSLA.defaultFactor);
+    s.lastFillPrice = last;
+    s.lastFillAt = 1;
+    s.highestLvl = last;
+    s.position = { size: 2, entry: 340 };
+    setArmed(s, true);
+    const near = 340.9;
+    const beside = 340;
+    const far = 330;
+    step(s, {
+      now: 2_000,
+      mark: last,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 2, entry: 340 },
+        positionNotional: 700,
+        orders: [
+          ord("lvl", "buy", lv.buy, 0.07, { holdUntilFill: false }),
+          ord("near", "buy", near, 0.07),
+          ord("beside", "buy", beside, 0.07),
+          ord("far", "buy", far, 0.07),
+          ord("manual", "buy", 345, 1, { mine: false, holdUntilFill: false, notional: 345 }),
+        ],
+      }),
+    });
+    assert.ok(s.orders.some((o) => o.id === "lvl"));
+    assert.ok(s.orders.some((o) => o.id === "far"));
+    assert.ok(s.orders.some((o) => o.id === "manual"));
+    assert.ok(!s.actions.some((a) => a.type === "cancel" && a.orderId === "manual"));
+    const stacked = ["near", "beside"].filter((id) => s.orders.some((o) => o.id === id));
+    assert.equal(stacked.length, 1, "0.26% apart is inside TSLA proximity 0.47%");
+  });
+
+  it("keeps the up-impulse probe and the one-rung bunch, cancels a third sell inside proximity", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 8_000 });
+    const last = 140;
+    const lv = levelsFromAnchor(last, SPCX, SPCX.defaultFactor);
+    s.lastFillPrice = last;
+    s.lastFillAt = 1;
+    s.highestLvl = last;
+    s.position = { size: 20, entry: 130 };
+    setArmed(s, true);
+    const bunch = roundPrice(lv.sell * SPCX.defaultFactor, SPCX.priceDecimals);
+    const junk = roundPrice(bunch * 1.002, SPCX.priceDecimals);
+    const probe = roundPrice(lv.sell * 1.02, SPCX.priceDecimals);
+    step(s, {
+      now: 2_000,
+      mark: 140.2,
+      live: liveAccount({
+        equity: 8_000,
+        position: { size: 20, entry: 130 },
+        positionNotional: 2800,
+        orders: [
+          ord("ask-lvl", "sell", lv.sell, 0.18, { holdUntilFill: false }),
+          ord("ask-bunch", "sell", bunch, 0.4),
+          ord("ask-junk", "sell", junk, 0.18),
+          ord("ask-probe", "sell", probe, 0.18, { impulseProbe: true }),
+        ],
+      }),
+    });
+    assert.equal(s.impulse, "none");
+    assert.ok(s.orders.some((o) => o.id === "ask-lvl"));
+    assert.ok(s.orders.some((o) => o.id === "ask-bunch"), "cool bunch one rung off ±1 stays");
+    assert.ok(s.orders.some((o) => o.id === "ask-probe" && o.impulseProbe));
+    assert.ok(!s.orders.some((o) => o.id === "ask-junk"));
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ask-junk"));
+  });
+});

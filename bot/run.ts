@@ -62,6 +62,8 @@ const SETTINGS_PATH = path.join(ROOT, "data/settings.json");
 const OWNED_PATH = path.join(ROOT, "data/owned.json");
 const ORDER_CSV_PATH = path.join(ROOT, "data/orders.csv");
 const ORDER_JSONL_PATH = path.join(ROOT, "data/orders.jsonl");
+const FILL_JSONL_PATH = path.join(ROOT, "history/fills.jsonl");
+const FILL_CSV_PATH = path.join(ROOT, "history/fills.csv");
 
 const OWNED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -776,6 +778,52 @@ function writeOrderCsv() {
   renameSync(tmp, ORDER_CSV_PATH);
 }
 
+const FILL_HEADER = ["time", "symbol", "side", "price", "size", "usd", "role", "pnl", "order_id", "fill_count", "position_before", "impulse", "impulse_pct", "impulse_pct_at_place", "why"];
+
+function appendSavedFill(ev: OrderEvent) {
+  if (ev.event !== "filled") return;
+  mkdirSync(path.dirname(FILL_JSONL_PATH), { recursive: true });
+  const time = new Date(ev.closedAt ?? ev.placedAt).toISOString();
+  const row = {
+    time,
+    symbol: ev.symbol,
+    side: ev.side,
+    price: ev.closePx ?? ev.price,
+    size: ev.qty,
+    usd: ev.notional,
+    role: "bot",
+    pnl: ev.pnl,
+    order_id: ev.exchangeId || ev.id,
+    fill_count: 1,
+    position_before: "",
+    impulse: ev.impulse,
+    impulse_pct: ev.impulsePct,
+    impulse_pct_at_place: ev.impulsePctAtPlace,
+    why: ev.why,
+    source: "bot",
+  };
+  appendFileSync(FILL_JSONL_PATH, JSON.stringify(row) + "\n");
+  if (!existsSync(FILL_CSV_PATH)) writeFileSync(FILL_CSV_PATH, FILL_HEADER.join(",") + "\n");
+  const cells = [
+    time,
+    ev.symbol,
+    ev.side,
+    String(ev.closePx ?? ev.price),
+    String(ev.qty),
+    Number(ev.notional).toFixed(2),
+    "bot",
+    ev.pnl == null ? "" : Number(ev.pnl).toFixed(2),
+    ev.exchangeId || ev.id,
+    "1",
+    "",
+    ev.impulse,
+    Number(ev.impulsePct).toFixed(3),
+    Number(ev.impulsePctAtPlace).toFixed(3),
+    ev.why,
+  ];
+  appendFileSync(FILL_CSV_PATH, cells.map(csvCell).join(",") + "\n");
+}
+
 function rebuildOrdersFromJsonl(): number {
   if (!existsSync(ORDER_JSONL_PATH)) return 0;
   const text = readFileSync(ORDER_JSONL_PATH, "utf8");
@@ -847,6 +895,7 @@ function flushOrderLog() {
   mkdirSync(path.dirname(ORDER_CSV_PATH), { recursive: true });
   for (const ev of fresh) {
     orderRows.set(historyKey(ev.symbol, ev.id, ev.placedAt), orderCells(ev));
+    appendSavedFill(ev);
     if (ev.event === "place" || ev.event === "filled" || ev.event === "canceled") {
       log(
         `${ev.symbol} order ${ev.event} ${ev.side} ${ev.price} × ${ev.qty} impulse ${ev.impulse} ${(Number(ev.impulsePct) || 0).toFixed(3)}% ${ev.status} ${ev.why}`,

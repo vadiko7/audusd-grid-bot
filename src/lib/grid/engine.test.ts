@@ -1273,6 +1273,7 @@ describe("SPCX accumulate", () => {
     assert.ok(sell && sell.type === "place" && sell.reduceOnly && sell.price > buy.price, "reduce-only sits above that buy");
     const row = s.orderLog.find((r) => r.id && r.side === "buy" && r.why.includes("impulse-up"));
     assert.ok(row);
+    assert.ok(row.id.startsWith("SPCX-"), "id is unique per book, not j-1");
     assert.equal(row.impulse, "buy");
     assert.ok(row.impulsePct >= 1.7, "column is the impulse size, not zero");
     assert.equal(row.status, "open");

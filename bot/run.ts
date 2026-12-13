@@ -731,36 +731,86 @@ const ORDER_HEADER = [
 ];
 
 function orderCells(ev: OrderEvent): string[] {
+  const pct = Number(ev.impulsePct);
+  const atPlace = Number(ev.impulsePctAtPlace);
+  const notional = Number(ev.notional);
+  const pnl = ev.pnl == null ? NaN : Number(ev.pnl);
+  const placedMs = new Date(ev.placedAt).getTime();
+  const closedMs = ev.closedAt ? new Date(ev.closedAt).getTime() : NaN;
   return [
     ev.id,
     ev.symbol,
-    new Date(ev.placedAt).toISOString(),
+    Number.isFinite(placedMs) ? new Date(placedMs).toISOString() : "",
     ev.side,
     String(ev.price),
     String(ev.qty),
-    ev.notional.toFixed(2),
+    Number.isFinite(notional) ? notional.toFixed(2) : "",
     ev.reduceOnly ? "1" : "0",
-    ev.why,
-    ev.impulse,
-    ev.impulsePct.toFixed(3),
-    ev.impulsePctAtPlace.toFixed(3),
-    String(ev.mark),
-    ev.status,
-    ev.closedAt ? new Date(ev.closedAt).toISOString() : "",
+    ev.why ?? "",
+    ev.impulse ?? "none",
+    Number.isFinite(pct) ? pct.toFixed(3) : "0.000",
+    Number.isFinite(atPlace) ? atPlace.toFixed(3) : "0.000",
+    ev.mark == null ? "" : String(ev.mark),
+    ev.status ?? "",
+    Number.isFinite(closedMs) ? new Date(closedMs).toISOString() : "",
     ev.closePx == null ? "" : String(ev.closePx),
-    ev.pnl == null ? "" : ev.pnl.toFixed(2),
-    ev.exchangeId,
+    Number.isFinite(pnl) ? pnl.toFixed(2) : "",
+    ev.exchangeId ?? "",
   ];
+}
+
+/** One row per order. symbol|id|time so a restart cannot overwrite another book. */
+function historyKey(symbol: string, id: string, placedAt: number | string): string {
+  const ms = new Date(placedAt).getTime();
+  const placed = Number.isFinite(ms) ? new Date(ms).toISOString() : String(placedAt);
+  return `${symbol}|${id}|${placed}`;
 }
 
 const orderRows = new Map<string, string[]>();
 
+function writeOrderCsv() {
+  mkdirSync(path.dirname(ORDER_CSV_PATH), { recursive: true });
+  const body = [ORDER_HEADER.join(","), ...[...orderRows.values()].map((cells) => cells.map(csvCell).join(","))].join("\n") + "\n";
+  const tmp = `${ORDER_CSV_PATH}.tmp`;
+  writeFileSync(tmp, body);
+  renameSync(tmp, ORDER_CSV_PATH);
+}
+
+function rebuildOrdersFromJsonl(): number {
+  if (!existsSync(ORDER_JSONL_PATH)) return 0;
+  const text = readFileSync(ORDER_JSONL_PATH, "utf8");
+  let events = 0;
+  orderRows.clear();
+  for (const line of text.split(/\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let ev: OrderEvent;
+    try {
+      ev = JSON.parse(trimmed) as OrderEvent;
+    } catch {
+      continue;
+    }
+    if (!ev?.id || !ev.symbol) continue;
+    orderRows.set(historyKey(ev.symbol, ev.id, ev.placedAt), orderCells(ev));
+    events++;
+  }
+  return events;
+}
+
 function loadOrderCsv() {
+  const events = rebuildOrdersFromJsonl();
+  if (events > 0) {
+    writeOrderCsv();
+    log(`order history ${orderRows.size} orders from ${events} events`);
+    return;
+  }
   if (!existsSync(ORDER_CSV_PATH)) return;
   const lines = readFileSync(ORDER_CSV_PATH, "utf8").split(/\r?\n/).filter((l) => l.trim());
   for (const line of lines.slice(1)) {
     const cells = splitCsv(line);
-    if (cells.length >= 1 && cells[0]) orderRows.set(cells[0], cells);
+    if (!cells[0]) continue;
+    const key = cells[1] && cells[2] ? historyKey(cells[1], cells[0], cells[2]) : cells[0];
+    orderRows.set(key, cells);
   }
 }
 
@@ -796,10 +846,10 @@ function flushOrderLog() {
   if (!fresh.length) return;
   mkdirSync(path.dirname(ORDER_CSV_PATH), { recursive: true });
   for (const ev of fresh) {
-    orderRows.set(ev.id, orderCells(ev));
+    orderRows.set(historyKey(ev.symbol, ev.id, ev.placedAt), orderCells(ev));
     if (ev.event === "place" || ev.event === "filled" || ev.event === "canceled") {
       log(
-        `${ev.symbol} order ${ev.event} ${ev.side} ${ev.price} × ${ev.qty} impulse ${ev.impulse} ${ev.impulsePct.toFixed(3)}% ${ev.status} ${ev.why}`,
+        `${ev.symbol} order ${ev.event} ${ev.side} ${ev.price} × ${ev.qty} impulse ${ev.impulse} ${(Number(ev.impulsePct) || 0).toFixed(3)}% ${ev.status} ${ev.why}`,
       );
     }
   }
@@ -807,10 +857,7 @@ function flushOrderLog() {
     ORDER_JSONL_PATH,
     fresh.map((ev) => JSON.stringify({ event: ev.event, ...ev, placedAt: new Date(ev.placedAt).toISOString() })).join("\n") + "\n",
   );
-  const body = [ORDER_HEADER.join(","), ...[...orderRows.values()].map((cells) => cells.map(csvCell).join(","))].join("\n") + "\n";
-  const tmp = `${ORDER_CSV_PATH}.tmp`;
-  writeFileSync(tmp, body);
-  renameSync(tmp, ORDER_CSV_PATH);
+  writeOrderCsv();
 }
 
 function status() {
@@ -841,7 +888,7 @@ td,th{text-align:left;padding:2px 4px;border-bottom:1px solid #2e323a;white-spac
 a{color:#9db7d5}
 </style></head><body>
 <h1>grid desk <span id="acct" class="muted"></span></h1>
-<p class="muted"><a href="/orders.csv">orders.csv</a> — every order, impulse % at send and the max the leg reached</p>
+<p class="muted"><a href="/orders.csv">orders.csv</a> — full book, one row per order. <a href="/orders.jsonl">orders.jsonl</a> — every event since the log started</p>
 <p id="err" class="bad"></p>
 <p id="tx" class="muted"></p>
 <div class="grid" id="books"></div>
@@ -949,6 +996,16 @@ const server = http.createServer((req, res) => {
     log(`http notional ${b.market.symbol} $${b.engine.config.orderNotional}`);
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ ok: true, symbol: b.market.symbol, orderNotional: b.engine.config.orderNotional }));
+    return;
+  }
+  if (url.pathname === "/orders.jsonl" && (req.method === "GET" || req.method === "HEAD")) {
+    if (!existsSync(ORDER_JSONL_PATH)) {
+      res.writeHead(404);
+      res.end("no order history yet");
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
+    res.end(readFileSync(ORDER_JSONL_PATH));
     return;
   }
   if (url.pathname === "/orders.csv" && (req.method === "GET" || req.method === "HEAD")) {

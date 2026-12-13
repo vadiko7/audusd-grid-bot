@@ -839,7 +839,7 @@ function rememberOrder(state: EngineState, order: GridOrder, why: string, reduce
   const pct = useLeg ? state.lastLegPct : state.impulse !== "none" ? pctLive : 0;
   const impulse = useLeg ? state.lastLegSide : state.impulse !== "none" ? state.impulse : "none";
   const rec: OrderRecord = {
-    id: `j-${state.journalSeq++}`,
+    id: `${state.config.market.symbol}-${state.now}-${state.journalSeq++}`,
     exchangeId: order.id,
     symbol: state.config.market.symbol,
     side: order.side,
@@ -897,7 +897,7 @@ function closeOrderRecord(
   rec.closedAt = state.now;
   rec.closePx = order.price;
   rec.exchangeId = order.id;
-  if (rec.impulse !== "none" || state.orderLeg) {
+  if (rec.impulse !== "none" && rec.impulse === (state.orderLeg ? state.lastLegSide : state.impulse)) {
     const pct = state.orderLeg ? state.lastLegPct : impulseMovePct(state);
     rec.impulsePct = Number(Math.max(rec.impulsePct, pct).toFixed(3));
   }
@@ -907,9 +907,9 @@ function closeOrderRecord(
 
 function noteImpulsePct(state: EngineState, force: boolean) {
   const pct = Number(impulseMovePct(state).toFixed(3));
-  if (!(pct > 0)) return;
+  if (!(pct > 0) || (state.impulse !== "buy" && state.impulse !== "sell")) return;
   for (const rec of state.orderLog) {
-    if (rec.status !== "open" || rec.impulse === "none") continue;
+    if (rec.status !== "open" || rec.impulse !== state.impulse) continue;
     if (pct + 1e-9 < rec.impulsePct) continue;
     if (!force && pct < rec.impulsePct + 0.05) continue;
     rec.impulsePct = pct;

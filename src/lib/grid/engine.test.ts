@@ -1833,6 +1833,42 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief")));
   });
 
+  it("a book with no room for another ticket still sells one clip, and moves it when price leaves", () => {
+    const s = createInitialState({ market: XAU, startingEquity: 4000 });
+    const cap = buyCapUsd(s);
+    const mark = 3728;
+    const size = (cap - 5) / mark;
+    s.position = { size, entry: 4230 };
+    s.lastFillPrice = 4056;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.highestLvl = 4056;
+    setArmed(s, true);
+    const live = (px: number, orders: GridOrder[]) =>
+      liveAccount({
+        equity: 4000,
+        position: { size, entry: 4230 },
+        positionNotional: size * px,
+        orders,
+      });
+    step(s, { now: 10_000, mark, live: live(mark, []) });
+    assert.equal(s.impulse, "sell");
+    assert.ok(buyUsedUsd(s) < cap, "still under the cap number");
+    assert.ok(buyUsedUsd(s) + 25 >= cap, "one more ticket does not fit");
+    const clip = s.actions.find((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief"));
+    assert.ok(clip && clip.type === "place", "no room for a buy, so one sell is working");
+    assert.equal(clip.reduceOnly, true);
+    const left = roundPrice(mark * (1 - 0.012), XAU.priceDecimals);
+    step(s, { now: 20_000, mark: left, live: live(left, s.orders) });
+    assert.equal(s.impulse, "sell");
+    const again = s.actions.find((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief"));
+    assert.ok(again && again.type === "place" && Math.abs(again.price - left) < 0.05, "the sell follows the mark");
+    assert.ok(
+      s.actions.some((a) => a.type === "cancel" && a.price === clip.price),
+      "the sell that price left is cancelled",
+    );
+  });
+
   it("harvest sell at/above highest_lvl is 25% of ticket floored at $13, scales with $/lvl", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 5000 });
     s.lastFillPrice = 140;

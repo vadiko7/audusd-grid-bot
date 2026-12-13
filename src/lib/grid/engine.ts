@@ -681,7 +681,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
   if (acc && side === "sell") {
     if (isFlat(state) || state.position.size <= 0) return { reason: "flat — no sells (no shorts)" };
     const aboveEntry = plusPnlSell(state, target);
-    if (!aboveEntry && !boughtUnder(state, target)) {
+    if (!aboveEntry && !boughtUnder(state, target) && !opts.allowUnderwater) {
       return {
         reason: `below entry ${state.position.entry.toFixed(state.config.market.priceDecimals)} and no buy under this sell — will not close in minus`,
       };
@@ -1238,7 +1238,7 @@ function cancelAll(state: EngineState, reason: string) {
 
 function dropOrder(state: EngineState, order: GridOrder, why: string) {
   if (!isMineOrder(order)) return;
-  const releaseHold = /disarm|flatten|proximity/i.test(why);
+  const releaseHold = /disarm|flatten|proximity|left the mark/i.test(why);
   if (isHoldOrder(order) && !releaseHold) {
     pushLog(state, "info", `hold ${order.side.toUpperCase()} ${order.price.toFixed(state.config.market.priceDecimals)} — leave until fill (${why})`);
     return;
@@ -1935,12 +1935,25 @@ function maybePlaceImpulseUpBuy(state: EngineState) {
 function maybePlaceCapRelief(state: EngineState) {
   if (!state.config.armed || !isAccumulate(state) || state.impulse !== "sell") return;
   if (state.position.size <= 0) return;
+  let replacing = false;
   if (state.relief) {
     const sold = state.relief.baselinePos - state.position.size;
-    if (!reliefStillOpen(state) && sold <= 1e-12) state.relief = null;
+    const leftBehind =
+      reliefStillOpen(state) && stepsAway(state.mark, state.relief.price, state.factor) > 1;
+    if (leftBehind) {
+      const price = state.relief.price;
+      for (const order of [...state.orders]) {
+        if (order.side === "sell" && sameRung(order.price, price, state.factor)) {
+          dropOrder(state, order, "cap-relief left the mark");
+        }
+      }
+      state.orders = state.orders.filter((o) => !(o.side === "sell" && sameRung(o.price, price, state.factor)));
+      state.relief = null;
+      replacing = true;
+    } else if (!reliefStillOpen(state) && sold <= 1e-12) state.relief = null;
     else return;
   }
-  if (underBuyCap(state)) return;
+  if (!replacing && underBuyCap(state, state.config.orderNotional)) return;
   const m = state.config.market;
   const price = roundPrice(state.mark, m.priceDecimals);
   let qty = baseQty(price, state.config.orderNotional, m.sizeDecimals);

@@ -1273,10 +1273,6 @@ function accumulateTargets(state: EngineState): { side: Side; price: number }[] 
   return out;
 }
 
-function pricesTooClose(a: number, b: number, prox: number): boolean {
-  return inProximity(a, b, prox) || inProximity(b, a, prox);
-}
-
 function suppressPendingPlace(state: EngineState, order: GridOrder) {
   if (!order.id.startsWith("pending:")) return;
   state.actions = state.actions.filter((a) => {
@@ -1286,9 +1282,10 @@ function suppressPendingPlace(state: EngineState, order: GridOrder) {
 }
 
 /**
- * Idle accumulate books: cancel bot orders (including holds) that sit inside this
- * market's proximity. Keeps the ±1, impulse probes, one hold about one rung off the
- * ±1 (the cool bunch), and any hold farther than proximity. Manuals are not mine.
+ * Idle accumulate books. Keep the ±1 around last fill, impulse probes, and one
+ * hold about one rung off that level. Every other bot order is a stale ladder
+ * (the old tighter grid that could not be pulled in time) and is cancelled.
+ * Manuals are not mine.
  */
 function cleanCrowded(state: EngineState) {
   const prox = accumulateProxPct(state);
@@ -1318,38 +1315,28 @@ function cleanCrowded(state: EngineState) {
         if (Math.abs(da - db) > 1e-9) return da - db;
         return b.qty - a.qty;
       });
-    const blockers = [...anchors];
     let bunchKept = false;
     const sideKept = [...anchors];
     for (const order of candidates) {
       const steps = target > 0 ? stepsAway(order.price, target, state.factor) : Number.POSITIVE_INFINITY;
       const bunchSlot = !bunchKept && target > 0 && steps >= 0.7 && steps <= 1.4;
-      const crowded = blockers.some((k) => {
-        if (k.impulseProbe) return sameRung(order.price, k.price, state.factor);
-        return pricesTooClose(order.price, k.price, prox);
-      });
-      if (crowded && !bunchSlot) {
-        suppressPendingPlace(state, order);
-        dropOrder(state, order, `proximity ${prox.toFixed(2)}% — too close on ${side}`);
+      if (bunchSlot) {
+        bunchKept = true;
+        sideKept.push(order);
         continue;
       }
-      if (bunchSlot) bunchKept = true;
-      blockers.push(order);
-      sideKept.push(order);
+      suppressPendingPlace(state, order);
+      dropOrder(state, order, `proximity ${prox.toFixed(2)}% — not ±1 around last fill`);
     }
     kept.push(...sideKept);
   }
   state.orders = kept;
   const live = new Set(state.orders.map((o) => o.id));
   state.holdIds = state.holdIds.filter((id) => live.has(id));
-  pruneCrowdedTickets(state, prox, targets);
+  pruneCrowdedTickets(state, targets);
 }
 
-function pruneCrowdedTickets(
-  state: EngineState,
-  prox: number,
-  targets: { side: Side; price: number }[],
-) {
+function pruneCrowdedTickets(state: EngineState, targets: { side: Side; price: number }[]) {
   const next: OpenHold[] = [];
   for (const side of ["buy", "sell"] as const) {
     const target = targets.find((t) => t.side === side)?.price ?? 0;
@@ -1372,13 +1359,7 @@ function pruneCrowdedTickets(
       }
       if (bunch && ticket === bunch) {
         next.push(ticket);
-        continue;
       }
-      const crowded =
-        keptOrders.some((o) => !o.impulseProbe && pricesTooClose(o.price, ticket.price, prox)) ||
-        (bunch != null && ticket !== bunch && pricesTooClose(ticket.price, bunch.price, prox));
-      if (crowded) continue;
-      next.push(ticket);
     }
   }
   state.openHolds = next;
@@ -1562,6 +1543,14 @@ function rememberCampaign(state: EngineState, side: "buy" | "sell", freshOrigin:
 function updateImpulse(state: EngineState, input: StepInput) {
   if (input.minuteCandle) state.minuteCandle = input.minuteCandle;
   if (!(state.mark > 0)) return;
+  if (
+    state.impulse === "none" &&
+    state.campaignBunched &&
+    !state.orders.some((o) => isHoldOrder(o) && !o.impulseProbe) &&
+    state.openHolds.length === 0
+  ) {
+    state.campaignBunched = false;
+  }
   const measuredFrom =
     state.impulse === "none"
       ? (state.impulseAnchor ?? fillAnchor(state) ?? state.mark)
@@ -1922,11 +1911,11 @@ function maybePlaceImpulseUpBuy(state: EngineState) {
     holdUntilFill: true,
     impulseProbe: true,
   });
-  state.upProbe = true;
   if (!placed) {
     placeImpulseUpSell(state, price, pct);
     return;
   }
+  state.upProbe = true;
   const buy = [...state.orders].reverse().find((o) => o.side === "buy" && sameRung(o.price, price, state.factor));
   const buyQty = buy?.qty ?? qty;
   pushLog(
@@ -2025,7 +2014,10 @@ function impulseCoolCatch(state: EngineState): void {
   const rawSteps = stepsAway(origin, extreme, state.factor);
   const nextDown = downLevel(origin, state.factor, m.priceDecimals);
   const nextUp = upLevel(origin, state.factor, m.priceDecimals);
-  const far = extreme <= nextDown + 1e-12 || extreme >= nextUp - 1e-12;
+  const far =
+    extreme <= nextDown + 1e-12 ||
+    extreme >= nextUp - 1e-12 ||
+    distPct + 1e-9 >= m.impulseTriggerPct;
   cancelBotLeftovers(state, "impulse cool leftovers");
   const tag = "cool";
   if (!far) {

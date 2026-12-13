@@ -16,7 +16,7 @@ import {
   buyUsedUsd,
 } from "../src/lib/grid/engine.ts";
 import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent } from "../src/lib/grid/types.ts";
-import { baseQty } from "../src/lib/grid/math.ts";
+import { sameRung, baseQty } from "../src/lib/grid/math.ts";
 import { fetchAccount, fetchActiveOrders, fetchMark, restBlockedFor, restReady, sendTx } from "./rest.ts";
 import { createAuthToken, dropSigner, refreshNonce, signCreateLimit, type LighterCreds } from "./signer.ts";
 
@@ -501,6 +501,28 @@ async function cancelViaPython(marketId: number, orderId: string): Promise<"ok" 
   }
 }
 
+let placeNotBefore = 0;
+
+function isRateLimit(msg: string): boolean {
+  return /too many|rate limit|\b429\b|quota|tier|cooldown/i.test(msg);
+}
+
+function releaseUnsent(book: Book, action: { side: "buy" | "sell"; price: number }) {
+  const factor = book.engine.factor;
+  const pending = book.engine.orders.filter(
+    (o) => o.id.startsWith("pending:") && o.side === action.side && sameRung(o.price, action.price, factor),
+  );
+  if (pending.length === 0) return;
+  const ids = new Set(pending.map((o) => o.id));
+  book.engine.orders = book.engine.orders.filter((o) => !ids.has(o.id));
+  book.engine.holdIds = book.engine.holdIds.filter((id) => !ids.has(id));
+  for (const order of pending) {
+    const ticket = book.engine.openHolds.find((t) => t.side === order.side && sameRung(t.price, order.price, factor));
+    if (ticket) ticket.triedAt = 0;
+    if (order.impulseProbe) book.engine.upProbe = false;
+  }
+}
+
 async function executeActions(book: Book, actions: EngineAction[]) {
   if (actions.length === 0) return;
   const m = book.market;
@@ -522,8 +544,13 @@ async function executeActions(book: Book, actions: EngineAction[]) {
     log(`${m.symbol} cancel leftover ${action.orderId} ${result} — will retry`);
   }
   await refreshNonce(creds).catch(() => {});
-  for (const action of actions) {
+  for (let i = 0; i < actions.length; i++) {
+    const action = actions[i]!;
     if (action.type !== "place") continue;
+    if (Date.now() < placeNotBefore) {
+      releaseUnsent(book, action);
+      continue;
+    }
     try {
       const clientOrderIndex = clientSeq++;
       const signed = await signCreateLimit(creds, {
@@ -544,6 +571,15 @@ async function executeActions(book: Book, actions: EngineAction[]) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       lastError = msg;
+      releaseUnsent(book, action);
+      if (isRateLimit(msg)) {
+        placeNotBefore = Date.now() + 3_000;
+        log(`${m.symbol} Lighter rate limit — paused 3s, unsent ${action.side} ${action.price.toFixed(m.priceDecimals)} will be replaced`);
+        for (const rest of actions.slice(i + 1)) {
+          if (rest.type === "place") releaseUnsent(book, rest);
+        }
+        break;
+      }
       log(`${m.symbol} tx error ${action.side} ${action.price} × ${action.qty} ${msg}`);
       if (/invalid nonce/i.test(msg)) {
         await refreshNonce(creds).catch(() => {});

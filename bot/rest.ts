@@ -100,7 +100,7 @@ export function restBlockedFor(): number {
 }
 
 function tripCool(status: number, hint: string) {
-  if (status !== 405 && !/Human Verification/i.test(hint)) return;
+  if (status !== 405 && status !== 429 && !/Human Verification|too many requests|rate limit/i.test(hint)) return;
   coolUntil = Date.now() + coolMs;
   process.stdout.write(
     `${new Date().toISOString()} Lighter REST blocked ${status} — cooldown ${Math.round(coolMs / 1000)}s (WS mark still used)\n`,

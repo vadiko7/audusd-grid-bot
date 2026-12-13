@@ -1888,7 +1888,13 @@ function placeImpulseUpSell(state: EngineState, buyPx: number, pct: number) {
 
 function maybePlaceImpulseUpBuy(state: EngineState) {
   if (!state.config.armed || state.impulse !== "buy" || !isAccumulate(state)) return;
-  if (state.upProbe || state.accountSource === "none") return;
+  if (state.accountSource === "none") return;
+  if (state.upProbe) {
+    const resting = state.orders.some((o) => o.side === "buy" && o.impulseProbe);
+    const filled = impulseUpBuyFilled(state);
+    if (resting || filled) return;
+    state.upProbe = false;
+  }
   if (state.position.size < -1e-9) {
     state.upProbe = true;
     return;
@@ -1988,6 +1994,22 @@ function armOppositeAfterCool(state: EngineState) {
   );
 }
 
+function impulseUpBuyFilled(state: EngineState): boolean {
+  for (let i = state.orderLog.length - 1; i >= 0; i--) {
+    const row = state.orderLog[i]!;
+    if (row.side !== "buy" || !row.why.includes("impulse-up")) continue;
+    return row.status === "filled";
+  }
+  return false;
+}
+
+function noteCoolAnchor(state: EngineState) {
+  const px = roundPrice(state.mark, state.config.market.priceDecimals);
+  if (!(px > 0)) return;
+  state.lastFillPrice = px;
+  state.lastFillAt = state.now;
+}
+
 function impulseCoolCatch(state: EngineState): void {
   if (!state.impulseJustCooled) return;
   state.impulseJustCooled = false;
@@ -2040,14 +2062,17 @@ function impulseCoolCatch(state: EngineState): void {
       ? roundPrice(extreme, m.priceDecimals)
       : mid;
   if (isFlat(state) && side !== (m.prefer === "long" ? "buy" : "sell")) {
+    noteCoolAnchor(state);
     pushLog(state, "impulse", `impulse ${tag} far but flat — skip ${side} bunch (prefer ${m.prefer}), continue ±1`);
         return;
   }
   if (acc && side === "buy" && !underBuyCap(state)) {
+    noteCoolAnchor(state);
     pushLog(state, "impulse", `impulse ${tag} far buy skipped — buy cap, continue ±1`);
         return;
   }
   if (acc && side === "sell" && (isFlat(state) || state.position.size <= 0)) {
+    noteCoolAnchor(state);
     pushLog(state, "impulse", `impulse ${tag} far sell skipped — no shorts, continue ±1`);
         return;
   }
@@ -2055,6 +2080,7 @@ function impulseCoolCatch(state: EngineState): void {
   const oneUsd = acc && side === "sell" ? sellTicketUsd(state, state.mark) : state.config.orderNotional;
   const one = baseQty(state.mark, oneUsd, m.sizeDecimals);
   if (one <= 0) {
+    noteCoolAnchor(state);
         return;
   }
   const reducing = (state.position.size < 0 && side === "buy") || (state.position.size > 0 && side === "sell");
@@ -2066,6 +2092,7 @@ function impulseCoolCatch(state: EngineState): void {
     const leaveQty = roundQty(Math.min(wantLeave, Math.max(one, pos - one)), m.sizeDecimals);
     const available = roundQty(pos - leaveQty, m.sizeDecimals);
     if (available + 1e-12 < one) {
+      noteCoolAnchor(state);
       pushLog(
         state,
         "impulse",
@@ -2085,6 +2112,7 @@ function impulseCoolCatch(state: EngineState): void {
     const leaveQty = roundQty(Math.min(wantLeave, Math.max(0, remainingQty - one)), m.sizeDecimals);
     const available = roundQty(remainingQty - leaveQty, m.sizeDecimals);
     if (available + 1e-12 < one) {
+      noteCoolAnchor(state);
       pushLog(state, "impulse", `impulse ${tag} not enough room for 1 lvl bunch — continue as is`);
             return;
     }
@@ -2093,15 +2121,18 @@ function impulseCoolCatch(state: EngineState): void {
   const floor = Math.max(settled.floorQty[side] ?? 0, close?.qty ?? 0);
   if (floor > qty) qty = roundQty(floor, m.sizeDecimals);
   if (qty <= 0) {
+    noteCoolAnchor(state);
     pushLog(state, "impulse", "impulse bunch skipped — no size, continue as is");
         return;
   }
   qty = liftQtyToMins(state, qty, state.mark);
   if (reduceOnly && qty > Math.abs(state.position.size) - one + 1e-12) {
+    noteCoolAnchor(state);
     pushLog(state, "impulse", "impulse bunch not enough to reduce after min clip — continue as is");
         return;
   }
   if (!meetsExchangeMins(state, qty, state.mark)) {
+    noteCoolAnchor(state);
     pushLog(state, "impulse", "impulse bunch skip — qty below Lighter min, continue as is");
         return;
   }
@@ -2120,6 +2151,7 @@ function impulseCoolCatch(state: EngineState): void {
     })
   ) {
     pushLog(state, "impulse", `impulse ${tag} bunch not placed — continue as is`);
+    noteCoolAnchor(state);
         return;
   }
   state.lastFillPrice = bunchAt;

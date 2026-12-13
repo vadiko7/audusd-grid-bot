@@ -502,9 +502,10 @@ async function cancelViaPython(marketId: number, orderId: string): Promise<"ok" 
 }
 
 let placeNotBefore = 0;
+let placeBackoffMs = 3_000;
 
 function isRateLimit(msg: string): boolean {
-  return /too many|rate limit|\b429\b|quota|tier|cooldown/i.test(msg);
+  return /too many|rate limit|\b429\b|quota|tier|cooldown|order limit|max orders/i.test(msg);
 }
 
 function releaseUnsent(book: Book, action: { side: "buy" | "sell"; price: number }) {
@@ -520,6 +521,12 @@ function releaseUnsent(book: Book, action: { side: "buy" | "sell"; price: number
     const ticket = book.engine.openHolds.find((t) => t.side === order.side && sameRung(t.price, order.price, factor));
     if (ticket) ticket.triedAt = 0;
     if (order.impulseProbe) book.engine.upProbe = false;
+  }
+}
+
+function releaseRest(actions: EngineAction[], from: number, book: Book) {
+  for (const rest of actions.slice(from)) {
+    if (rest.type === "place") releaseUnsent(book, rest);
   }
 }
 
@@ -563,28 +570,29 @@ async function executeActions(book: Book, actions: EngineAction[]) {
             });
       const res = await sendTx({ ...signed, accountIndex: creds.accountIndex, apiKeyIndex: creds.apiKeyIndex });
       lastTx = res.hash || lastTx;
+      placeBackoffMs = 3_000;
       if (!book.owned.clients.some((x) => x.n === clientOrderIndex)) {
         book.owned.clients.push({ n: clientOrderIndex, at: nowMs() });
       }
       saveOwned();
       log(`${m.symbol} tx limit ${action.side} ${action.price.toFixed(m.priceDecimals)} × ${action.qty} ${res.hash ?? ""}`);
+      await new Promise((r) => setTimeout(r, 300));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       lastError = msg;
       releaseUnsent(book, action);
-      if (isRateLimit(msg)) {
-        placeNotBefore = Date.now() + 3_000;
-        log(`${m.symbol} Lighter rate limit — paused 3s, unsent ${action.side} ${action.price.toFixed(m.priceDecimals)} will be replaced`);
-        for (const rest of actions.slice(i + 1)) {
-          if (rest.type === "place") releaseUnsent(book, rest);
-        }
-        break;
-      }
-      log(`${m.symbol} tx error ${action.side} ${action.price} × ${action.qty} ${msg}`);
+      releaseRest(actions, i + 1, book);
       if (/invalid nonce/i.test(msg)) {
         await refreshNonce(creds).catch(() => {});
         dropSigner(creds);
+        log(`${m.symbol} nonce reset — unsent orders retry next tick`);
+        break;
       }
+      const wait = isRateLimit(msg) ? placeBackoffMs : 3_000;
+      placeNotBefore = Date.now() + wait;
+      if (isRateLimit(msg)) placeBackoffMs = Math.min(wait * 2, 20_000);
+      log(`${m.symbol} tx not sent (${msg.slice(0, 140)}) — paused ${Math.round(wait / 1000)}s, will replace`);
+      break;
     }
   }
 }

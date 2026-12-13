@@ -117,11 +117,11 @@ describe("regime / spacing", () => {
 });
 
 describe("impulse", () => {
-  it("triggers buy on +0.14% and cools under 70% of a rung", () => {
-    assert.equal(nextImpulse("none", 0.14), "buy");
-    assert.equal(nextImpulse("buy", 0.03), "none");
-    assert.equal(nextImpulse("none", -0.14), "sell");
-    assert.equal(nextImpulse("sell", -0.03), "none");
+  it("triggers buy on +0.28% and cools under 70% of a rung", () => {
+    assert.equal(nextImpulse("none", 0.28), "buy");
+    assert.equal(nextImpulse("buy", 0.06), "none");
+    assert.equal(nextImpulse("none", -0.28), "sell");
+    assert.equal(nextImpulse("sell", -0.06), "none");
   });
 
   it("holds impulse between trigger and cool", () => {
@@ -1091,7 +1091,7 @@ describe("engine cycle", () => {
     setArmed(s, true);
     run(s, 0.68, t0 + 50_000);
     assert.equal(s.impulse, "sell");
-    const cooled = 0.6804;
+    const cooled = 0.6812;
     run(s, cooled, t0 + 52_000);
     assert.equal(s.impulse, "none");
     const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "buy" && Math.abs(o.price - cooled) < 1e-6);
@@ -1108,7 +1108,7 @@ describe("engine cycle", () => {
     s.lastFillAt = t0;
     s.position = { size: -baseQty(0.7), entry: 0.7 };
     setArmed(s, true);
-    const near = 0.73 * (1 - 0.0006);
+    const near = 0.73 * (1 - 0.001);
     const live = liveAccount({
       equity: 5000,
       position: { size: -35, entry: 0.7 },
@@ -1876,7 +1876,7 @@ describe("SPCX accumulate", () => {
   it("TSLA uses 0.75% factor and same accumulate cap", () => {
     assert.equal(TSLA.defaultFactor, 1.0075);
     assert.equal(TSLA.tpSteps, 1.1);
-    assert.equal(TSLA.impulseCoolPct, 0.2625);
+    assert.equal(TSLA.impulseCoolPct, 0.525);
     assert.equal(TSLA.proximityMinPct, 0.9375);
     assert.equal(TSLA.proximityMult, 1.25);
     const p = 350;
@@ -1907,8 +1907,8 @@ describe("SPCX accumulate", () => {
     assert.equal(ETH.maxLeverage, 50);
     assert.equal(ETH.orderNotional, 25);
     assert.equal(ETH.defaultFactor, 1.008);
-    assert.equal(ETH.impulseTriggerPct, 0.625);
-    assert.equal(ETH.impulseCoolPct, 0.28);
+    assert.equal(ETH.impulseTriggerPct, 1.25);
+    assert.equal(ETH.impulseCoolPct, 0.56);
     assert.equal(ETH.buyCapEquityMult, 3);
     assert.equal(ETH.proximityMinPct, 1);
     assert.equal(ETH.proximityMult, 1.25);
@@ -1937,7 +1937,7 @@ describe("SPCX accumulate", () => {
     assert.equal(GEV.maxLeverage, 10);
     assert.equal(GEV.orderNotional, 25);
     assert.equal(GEV.defaultFactor, 1.008);
-    assert.equal(GEV.impulseCoolPct, 0.28);
+    assert.equal(GEV.impulseCoolPct, 0.56);
     assert.equal(GEV.priceDecimals, 1);
     assert.equal(GEV.proximityMinPct, 1);
     const p = 953.8;
@@ -1960,13 +1960,13 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell"));
   });
 
-  it("XAU uses 0.50% / 25x accumulate, $25 ticket, impulse 0.325/0.175", () => {
+  it("XAU uses 0.50% / 25x accumulate, $25 ticket, impulse 0.65/0.35", () => {
     assert.equal(XAU.marketId, 92);
     assert.equal(XAU.maxLeverage, 25);
     assert.equal(XAU.orderNotional, 25);
     assert.equal(XAU.defaultFactor, 1.005);
-    assert.equal(XAU.impulseTriggerPct, 0.325);
-    assert.equal(XAU.impulseCoolPct, 0.175);
+    assert.equal(XAU.impulseTriggerPct, 0.65);
+    assert.equal(XAU.impulseCoolPct, 0.35);
     assert.equal(XAU.buyCapEquityMult, 3);
     const p = 4424.04;
     const lv = levelsFromAnchor(p, XAU, XAU.defaultFactor);
@@ -1988,13 +1988,13 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell"));
   });
 
-  it("BTC uses 0.60% / 50x accumulate, $25 ticket, impulse 0.50/0.21", () => {
+  it("BTC uses 0.60% / 50x accumulate, $25 ticket, impulse 1.00/0.42", () => {
     assert.equal(BTC.marketId, 1);
     assert.equal(BTC.maxLeverage, 50);
     assert.equal(BTC.orderNotional, 25);
     assert.equal(BTC.defaultFactor, 1.006);
-    assert.equal(BTC.impulseTriggerPct, 0.5);
-    assert.equal(BTC.impulseCoolPct, 0.21);
+    assert.equal(BTC.impulseTriggerPct, 1);
+    assert.equal(BTC.impulseCoolPct, 0.42);
     assert.equal(BTC.priceDecimals, 1);
     const p = 78778.7;
     const lv = levelsFromAnchor(p, BTC, BTC.defaultFactor);
@@ -2357,14 +2357,14 @@ describe("proximity leftovers", () => {
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ask-junk"));
   });
 
-  it("GEV impulse shorter than the 0.80% rung still places the cool order and moves last fill", () => {
+  it("GEV cool after a move wider than the rung places the order and moves last fill", () => {
     const s = createInitialState({ market: GEV, startingEquity: 10_000 });
     s.lastFillPrice = 650;
     s.lastFillAt = 1;
     s.highestLvl = 650;
     s.position = { size: 0.2, entry: 640 };
     setArmed(s, true);
-    const up = roundPrice(650 * 1.007, GEV.priceDecimals);
+    const up = roundPrice(650 * 1.014, GEV.priceDecimals);
     const live = (mark: number) =>
       liveAccount({
         equity: 10_000,
@@ -2374,14 +2374,61 @@ describe("proximity leftovers", () => {
       });
     step(s, { now: 10_000, mark: up, live: live(up) });
     assert.equal(s.impulse, "buy");
-    assert.ok((Math.abs(up - 650) / 650) * 100 < GEV.defaultSpacingPct, "leg is inside one rung");
-    const cooled = roundPrice(up * (1 - 0.0032), GEV.priceDecimals);
+    assert.ok((Math.abs(up - 650) / 650) * 100 >= GEV.impulseTriggerPct);
+    const cooled = roundPrice(up * (1 - 0.0065), GEV.priceDecimals);
     step(s, { now: 12_000, mark: cooled, live: live(cooled) });
     assert.equal(s.impulse, "none");
     const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "sell" && !o.impulseProbe);
-    assert.ok(bunch, "cool still places one order when the rung is wider than the impulse");
+    assert.ok(bunch, "cool places one reduce-only");
     assert.ok(Math.abs((s.lastFillPrice ?? 0) - bunch.price) < 0.05);
     assert.ok(Math.abs((s.lastFillPrice ?? 0) - 650) > 1, "last fill leaves the old rung");
+  });
+
+  it("GEV cool recenters last fill when the reduce bunch is below the exchange min", () => {
+    const s = createInitialState({ market: GEV, startingEquity: 10_000 });
+    s.lastFillPrice = 650;
+    s.lastFillAt = 1;
+    s.highestLvl = 650;
+    s.position = { size: 0.004, entry: 640 };
+    setArmed(s, true);
+    const up = roundPrice(650 * 1.014, GEV.priceDecimals);
+    const live = (mark: number, orders: typeof s.orders = []) =>
+      liveAccount({
+        equity: 10_000,
+        position: { size: 0.004, entry: 640 },
+        positionNotional: 0.004 * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: up, live: live(up) });
+    assert.equal(s.impulse, "buy");
+    const cooled = roundPrice(up * (1 - 0.0065), GEV.priceDecimals);
+    step(s, { now: 12_000, mark: cooled, live: live(cooled) });
+    assert.equal(s.impulse, "none");
+    assert.ok(Math.abs((s.lastFillPrice ?? 0) - cooled) < 0.15, "last fill follows the cool even if the bunch cannot be sent");
+    assert.ok(s.actions.some((a) => a.type === "place" && a.side === "buy"), "±1 buy is placed around the new last fill");
+  });
+
+  it("an up-impulse probe that never rested is sent again", () => {
+    const s = createInitialState({ market: BTC, startingEquity: 10_000 });
+    s.lastFillPrice = 90_000;
+    s.lastFillAt = 1;
+    s.highestLvl = 90_000;
+    s.position = { size: 0.01, entry: 88_000 };
+    s.upProbe = true;
+    setArmed(s, true);
+    const up = roundPrice(90_000 * 1.012, BTC.priceDecimals);
+    step(s, {
+      now: 10_000,
+      mark: up,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 0.01, entry: 88_000 },
+        positionNotional: 0.01 * up,
+        orders: [],
+      }),
+    });
+    assert.equal(s.impulse, "buy");
+    assert.ok(s.actions.some((a) => a.type === "place" && a.side === "buy" && a.why.includes("impulse-up")));
   });
 
   it("a finished campaign with no hold left can impulse again", () => {
@@ -2395,7 +2442,7 @@ describe("proximity leftovers", () => {
     s.campaignSide = "buy";
     s.campaignOrigin = 4400;
     setArmed(s, true);
-    const up = roundPrice(4400 * 1.004, XAU.priceDecimals);
+    const up = roundPrice(4400 * 1.008, XAU.priceDecimals);
     step(s, {
       now: 10_000,
       mark: up,

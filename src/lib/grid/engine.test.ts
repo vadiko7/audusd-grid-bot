@@ -1139,21 +1139,21 @@ describe("engine cycle", () => {
 });
 
 describe("SPCX accumulate", () => {
-  it("blocks new buys at the $5000 cap and still places a +PnL reduce-only sell", () => {
+  it("blocks new buys at equity × 3 and still places a +PnL reduce-only sell", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 500 });
     const last = 140;
     s.lastFillPrice = last;
     s.lastFillAt = 1;
     s.highestLvl = 140;
-    s.position = { size: 40, entry: 138 };
+    s.position = { size: 11, entry: 138 };
     setArmed(s, true);
     step(s, {
       now: 2_000,
       mark: 140.2,
       live: liveAccount({
         equity: 500,
-        position: { size: 40, entry: 138 },
-        positionNotional: 5608,
+        position: { size: 11, entry: 138 },
+        positionNotional: 1542,
         orders: [],
       }),
     });
@@ -1469,7 +1469,7 @@ describe("SPCX accumulate", () => {
     s.lastFillPrice = last;
     s.lastFillAt = 1;
     s.highestLvl = last;
-    s.position = { size: 11, entry: 2.8 };
+    s.position = { size: 40, entry: 2.8 };
     const t0 = 10_000;
     const dumped = roundPrice(last / NATGAS.defaultFactor, NATGAS.priceDecimals);
     s.markHistory = [
@@ -1479,8 +1479,8 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     const live = liveAccount({
       equity: 10_000,
-      position: { size: 11, entry: 2.8 },
-      positionNotional: 11 * dumped,
+      position: { size: 40, entry: 2.8 },
+      positionNotional: 40 * dumped,
       orders: [],
     });
     step(s, { now: t0 + 50_000, mark: dumped, live });
@@ -1742,7 +1742,7 @@ describe("SPCX accumulate", () => {
     s.lastFillAt = 1;
     s.impulseAnchor = 140;
     s.highestLvl = 150;
-    s.position = { size: 40, entry: 138 };
+    s.position = { size: 11, entry: 138 };
     setArmed(s, true);
     const live = (size: number, mark: number) =>
       liveAccount({
@@ -1751,7 +1751,7 @@ describe("SPCX accumulate", () => {
         positionNotional: size * mark,
         orders: [],
       });
-    step(s, { now: 10_000, mark: 136, live: live(40, 136) });
+    step(s, { now: 10_000, mark: 136, live: live(11, 136) });
     assert.equal(s.impulse, "sell");
     assert.ok(buyUsedUsd(s) >= buyCapUsd(s));
     const clip = s.actions.find((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief"));
@@ -1761,7 +1761,7 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs(clip.qty - one) / one < 0.15, "clip is one $25 ticket, not the whole bag");
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy"));
     const sold = clip.qty;
-    step(s, { now: 12_000, mark: 137, live: live(40 - sold, 137) });
+    step(s, { now: 12_000, mark: 137, live: live(11 - sold, 137) });
     assert.equal(s.impulse, "none");
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy" && a.price >= 136), "do not buy the clip back at or above the sell");
     const down = s.actions.find((a) => a.type === "place" && a.side === "buy" && a.why.includes("one lvl bunch"));
@@ -1778,7 +1778,7 @@ describe("SPCX accumulate", () => {
     s.lastFillAt = 1;
     s.impulseAnchor = 140;
     s.highestLvl = 150;
-    s.position = { size: 40, entry: 138 };
+    s.position = { size: 11, entry: 138 };
     const bunch = {
       id: "bunch-132",
       side: "buy" as const,
@@ -1799,11 +1799,11 @@ describe("SPCX accumulate", () => {
         positionNotional: size * mark,
         orders,
       });
-    step(s, { now: 10_000, mark: 136, live: live(40, 136, [bunch]) });
+    step(s, { now: 10_000, mark: 136, live: live(11, 136, [bunch]) });
     const clip = s.actions.find((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief"));
     assert.ok(clip);
     const sold = clip.qty;
-    step(s, { now: 12_000, mark: 137, live: live(40 - sold, 137, []) });
+    step(s, { now: 12_000, mark: 137, live: live(11 - sold, 137, []) });
     const added = s.actions.find((a) => a.type === "place" && a.side === "buy" && a.why.includes("added to bunch"));
     assert.ok(added, "the sold clip is added to the bunch below the impulse start");
     assert.ok(Math.abs(added.price - 132) < 0.001);
@@ -1886,15 +1886,15 @@ describe("SPCX accumulate", () => {
     s.lastFillPrice = 350;
     s.lastFillAt = 1;
     s.highestLvl = 350;
-    s.position = { size: 16, entry: 340 };
+    s.position = { size: 5, entry: 340 };
     setArmed(s, true);
     step(s, {
       now: 2_000,
       mark: 350.4,
       live: liveAccount({
         equity: 500,
-        position: { size: 16, entry: 340 },
-        positionNotional: 5606,
+        position: { size: 5, entry: 340 },
+        positionNotional: 1752,
         orders: [],
       }),
     });
@@ -2102,7 +2102,7 @@ describe("SPCX accumulate", () => {
 });
 
 describe("portfolio sleeves", () => {
-  it("weights sum to 90% of full equity; buy cap is $5000", () => {
+  it("weights sum to 90% of full equity; cap is sleeve × 3", () => {
     const sum = Object.values(MARKETS)
       .filter((m) => m.weight)
       .reduce((a, m) => a + (m.weight ?? 0), 0);
@@ -2122,7 +2122,7 @@ describe("portfolio sleeves", () => {
     s.accountEquity = 10_000;
     s.mark = 150;
     assert.equal(Math.round(sleeveUsd(s)), 1850);
-    assert.equal(buyCapUsd(s), 5000);
+    assert.equal(Math.round(buyCapUsd(s)), 5550);
   });
 
   it("ANT uses 0.50% / 10x, impulse 0.70/0.20, proximity 0.85", () => {

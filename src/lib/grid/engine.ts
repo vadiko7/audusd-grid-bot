@@ -183,11 +183,7 @@ export function isUnderweight(state: EngineState): boolean {
   return positionWeight(state) <= low + 1e-12;
 }
 
-/** Accumulate long cap per book. Flat, not sleeve × 3. */
-export const ACCUMULATE_BUY_CAP_USD = 5_000;
-
 export function buyCapUsd(state: EngineState): number {
-  if (isAccumulate(state)) return ACCUMULATE_BUY_CAP_USD;
   const mult = state.config.market.buyCapEquityMult ?? 3;
   return Math.max(0, sleeveUsd(state) * mult);
 }
@@ -700,7 +696,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     if (state.position.size < -1e-9) return { reason: "no shorts — will not buy into a short" };
     if (!opts.holdUntilFill && !underBuyCap(state, ticket)) {
       return {
-        reason: `buy cap ${buyUsedUsd(state).toFixed(0)} ≥ ${buyCapUsd(state).toFixed(0)}`,
+        reason: `buy cap ${buyUsedUsd(state).toFixed(0)} ≥ ${buyCapUsd(state).toFixed(0)} (sleeve×${state.config.market.buyCapEquityMult ?? 3})`,
         extra: { buyUsed: buyUsedUsd(state), buyCap: buyCapUsd(state) },
       };
     }
@@ -818,7 +814,7 @@ function impulseMovePct(state: EngineState): number {
   return Math.abs(state.impulseDeltaPct) || 0;
 }
 
-const ORDER_LOG_LIMIT = 400;
+const ORDER_LOG_LIMIT = 5_000;
 
 function pushOrderEvent(state: EngineState, rec: OrderRecord, event: OrderEvent["event"]) {
   state.orderEvents = [...state.orderEvents, { ...rec, event }];

@@ -15,12 +15,13 @@ import {
   sleeveUsd,
   isUnderweight,
   positionWeight,
+  restoreOrderLog,
 } from "./engine.ts";
 import { baseQty, downLevel, factorFromSpacing, levelsFromAnchor, roundPrice, upLevel } from "./math.ts";
 import { classifyRegime, spacingFromAtr } from "./atr.ts";
 import type { GridOrder } from "./types.ts";
 import { nextImpulse, excursionImpulse } from "./impulse.ts";
-import type { Candle, EngineState, LiveAccount } from "./types.ts";
+import type { Candle, EngineState, LiveAccount, OrderRecord } from "./types.ts";
 
 function pair(anchor: number, market: typeof AUDUSD = AUDUSD) {
   return levelsFromAnchor(anchor, market, market.defaultFactor);
@@ -2493,5 +2494,160 @@ describe("proximity leftovers", () => {
     assert.equal(s.campaignBunched, false);
     assert.equal(s.impulse, "buy");
     assert.ok(s.actions.some((a) => a.type === "place" && a.side === "buy"));
+  });
+});
+
+function journalRow(partial: Partial<OrderRecord> & Pick<OrderRecord, "id" | "side" | "price" | "qty">): OrderRecord {
+  return {
+    exchangeId: partial.exchangeId ?? partial.id,
+    symbol: partial.symbol ?? "GEV",
+    notional: partial.notional ?? partial.price * partial.qty,
+    reduceOnly: partial.reduceOnly ?? false,
+    why: partial.why ?? "maintain ±1",
+    impulse: partial.impulse ?? "none",
+    impulsePct: partial.impulsePct ?? 0,
+    impulsePctAtPlace: partial.impulsePctAtPlace ?? 0,
+    placedAt: partial.placedAt ?? 1_000,
+    mark: partial.mark ?? partial.price,
+    status: partial.status ?? "open",
+    closedAt: partial.closedAt ?? null,
+    closePx: partial.closePx ?? null,
+    pnl: partial.pnl ?? null,
+    ...partial,
+  };
+}
+
+describe("order book survives restart", () => {
+  it("keeps the same open row when the order is still on the book", () => {
+    const s = createInitialState({ market: GEV });
+    s.lastFillPrice = 650;
+    s.position = { size: 0.2, entry: 640 };
+    s.positionTracked = true;
+    restoreOrderLog(s, [journalRow({ id: "GEV-1000-4", exchangeId: "ex-1", side: "sell", price: 655, qty: 0.04 })]);
+    step(s, {
+      now: 50_000,
+      mark: 652,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 0.2, entry: 640 },
+        positionNotional: 130.4,
+        orders: [{ id: "ex-1", side: "sell", price: 655, qty: 0.04, notional: 26.2, placedAt: 1_000, mine: true }],
+      }),
+    });
+    const row = s.orderLog.find((r) => r.id === "GEV-1000-4");
+    assert.equal(row?.status, "open");
+    assert.equal(s.orderLog.filter((r) => r.id === "GEV-1000-4").length, 1);
+    assert.equal(s.orders.find((o) => o.id === "ex-1")?.journalId, "GEV-1000-4");
+    assert.equal(s.orderEvents.filter((e) => e.event === "filled" || e.event === "canceled").length, 0);
+  });
+
+  it("counts a fill that happened while down when the saved position moved", () => {
+    const s = createInitialState({ market: GEV });
+    s.lastFillPrice = 650;
+    s.position = { size: 0.2, entry: 640 };
+    s.positionTracked = true;
+    restoreOrderLog(s, [journalRow({ id: "GEV-1000-4", exchangeId: "ex-1", side: "sell", price: 655, qty: 0.04, reduceOnly: true })]);
+    step(s, {
+      now: 50_000,
+      mark: 648,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 0.16, entry: 640 },
+        positionNotional: 103.68,
+        orders: [],
+      }),
+    });
+    const row = s.orderLog.find((r) => r.id === "GEV-1000-4");
+    assert.equal(row?.status, "filled", "price came back under the sell, but the position shrank");
+    assert.equal(row?.closePx, 655);
+    assert.ok((row?.pnl ?? 0) > 0);
+    assert.ok(s.orderEvents.some((e) => e.id === "GEV-1000-4" && e.event === "filled"));
+    assert.equal(s.orderLog.filter((r) => r.status === "open" && r.side === "sell" && r.price === 655).length, 0);
+  });
+
+  it("does not call it a fill when the position did not move", () => {
+    const s = createInitialState({ market: GEV });
+    s.lastFillPrice = 650;
+    s.position = { size: 0.2, entry: 640 };
+    s.positionTracked = true;
+    restoreOrderLog(s, [journalRow({ id: "GEV-1000-4", exchangeId: "ex-1", side: "sell", price: 640, qty: 0.04 })]);
+    step(s, {
+      now: 50_000,
+      mark: 660,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 0.2, entry: 640 },
+        positionNotional: 132,
+        orders: [],
+      }),
+    });
+    assert.equal(s.orderLog.find((r) => r.id === "GEV-1000-4")?.status, "canceled");
+    assert.ok(!s.orderEvents.some((e) => e.event === "filled"));
+  });
+
+  it("before a position baseline, a gone order that price traded through is a fill", () => {
+    const s = createInitialState({ market: GEV });
+    restoreOrderLog(s, [journalRow({ id: "GEV-1000-2", exchangeId: "ex-9", side: "buy", price: 100, qty: 0.2 })]);
+    step(s, {
+      now: 50_000,
+      mark: 90,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 0.2, entry: 100 },
+        positionNotional: 18,
+        orders: [],
+      }),
+    });
+    assert.equal(s.orderLog.find((r) => r.id === "GEV-1000-2")?.status, "filled");
+  });
+
+  it("a pending send that never landed is canceled, not left open", () => {
+    const s = createInitialState({ market: GEV });
+    s.position = { size: 0.2, entry: 640 };
+    s.positionTracked = true;
+    restoreOrderLog(s, [
+      journalRow({
+        id: "GEV-1000-3",
+        exchangeId: "pending:9",
+        side: "buy",
+        price: 640,
+        qty: 0.04,
+        placedAt: 1_000,
+      }),
+    ]);
+    step(s, {
+      now: 60_000,
+      mark: 650,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 0.2, entry: 640 },
+        positionNotional: 130,
+        orders: [],
+      }),
+    });
+    assert.equal(s.orderLog.find((r) => r.id === "GEV-1000-3")?.status, "canceled");
+  });
+
+  it("a retry after restart edits forward with a new id, not the closed row", () => {
+    const s = createInitialState({ market: GEV });
+    s.lastFillPrice = 650;
+    s.highestLvl = 650;
+    restoreOrderLog(s, [journalRow({ id: "GEV-1000-7", side: "buy", price: 640, qty: 0.04, status: "filled" })]);
+    assert.equal(s.journalSeq, 8);
+    setArmed(s, true);
+    step(s, {
+      now: 80_000,
+      mark: 650,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 0, entry: 0 },
+        orders: [],
+      }),
+    });
+    const placed = s.orderLog.find((r) => r.status === "open");
+    assert.ok(placed);
+    assert.notEqual(placed.id, "GEV-1000-7");
+    assert.equal(placed.id, "GEV-80000-8");
+    assert.equal(s.orderLog.find((r) => r.id === "GEV-1000-7")?.status, "filled");
   });
 });

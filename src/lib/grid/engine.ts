@@ -124,6 +124,7 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     lastLegPct: 0,
     lastLegSide: "none",
     orderLeg: false,
+    positionTracked: false,
   };
 }
 
@@ -396,6 +397,33 @@ function applyFill(state: EngineState, fill: Fill) {
   });
 }
 
+function journalGhosts(state: EngineState, prev: GridOrder[]): GridOrder[] {
+  const out: GridOrder[] = [];
+  for (const rec of state.orderLog) {
+    if (rec.status !== "open" || rec.symbol !== state.config.market.symbol) continue;
+    if (!(rec.qty > 0) || !(rec.price > 0)) continue;
+    const id = rec.exchangeId && rec.exchangeId.length > 0 ? rec.exchangeId : rec.id;
+    const already = prev.some(
+      (o) =>
+        o.journalId === rec.id ||
+        o.id === id ||
+        (isMineOrder(o) && o.side === rec.side && sameRung(o.price, rec.price, state.factor)),
+    );
+    if (already) continue;
+    out.push({
+      id,
+      side: rec.side,
+      price: rec.price,
+      qty: rec.qty,
+      notional: rec.notional,
+      placedAt: rec.placedAt,
+      mine: true,
+      journalId: rec.id,
+    });
+  }
+  return out;
+}
+
 function ingestLive(state: EngineState, live: LiveAccount) {
   state.foreignMargin = Number.isFinite(live.foreignMargin) ? Math.max(0, live.foreignMargin) : 0;
   const prev = state.orders;
@@ -414,17 +442,22 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   }
   const liveOpen = live.orders;
   const nextIds = new Set(liveOpen.map((o) => o.id));
+  const ghosts = journalGhosts(state, prev);
+  const injected = new Set(ghosts.map((o) => o.id));
+  const tracked = [...prev, ...ghosts];
   const prevSize = state.position.size;
   const nextSize = live.position.size;
   const posDelta = nextSize - prevSize;
   const firstLive = state.accountSource !== "live";
-  if (firstLive && Math.abs(prevSize) < 1e-6) {
+  const hadBaseline = state.positionTracked;
+  if (firstLive && !hadBaseline && Math.abs(prevSize) < 1e-6) {
     state.unackedPosDelta = 0;
   } else {
     state.unackedPosDelta += posDelta;
   }
+  state.positionTracked = true;
   const eps = 1e-6;
-  const vanished = prev.filter((order) => {
+  const vanished = tracked.filter((order) => {
     if (!isMineOrder(order)) return false;
     if (nextIds.has(order.id)) return false;
     if (cancelled.has(order.id) || state.cancelSentAt[order.id]) return false;
@@ -438,7 +471,8 @@ function ingestLive(state: EngineState, live: LiveAccount) {
       const posMoved =
         (order.side === "sell" && posDelta < -eps) || (order.side === "buy" && posDelta > eps);
       const expired = state.now - order.placedAt > PENDING_MS;
-      if (posMoved || historyWouldHaveHit(state, order) || (expired && historyWouldHaveHit(state, order))) return true;
+      if (posMoved || historyWouldHaveHit(state, order)) return true;
+      if (expired && injected.has(order.id)) return true;
       return false;
     }
     return true;
@@ -447,6 +481,11 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   let budget = state.unackedPosDelta;
   const filledIds = new Set<string>();
   const pool = [...vanished];
+  const noteMissing = (order: GridOrder, how: string) => {
+    if (!injected.has(order.id)) return;
+    const px = order.price.toFixed(state.config.market.priceDecimals);
+    pushLog(state, "fill", `missing fill ${order.side.toUpperCase()} ${px} — ${how}`);
+  };
   while (pool.length) {
     const cand = pool
       .filter((o) => !filledIds.has(o.id) && budget * dirOf(o) > eps && Math.abs(budget) >= o.qty * 0.2)
@@ -456,6 +495,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     budget -= dirOf(cand) * cand.qty;
     if (isHoldOrder(cand)) forgetOpenHold(state, cand);
     closeOrderRecord(state, cand, "filled", reducePnl(state, cand.side, cand.price, cand.qty));
+    noteMissing(cand, `left the book, position ${prevSize} → ${nextSize}`);
     const fill: Fill = {
       orderId: cand.id,
       side: cand.side,
@@ -468,9 +508,11 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   }
   for (const o of vanished) {
     if (filledIds.has(o.id) || isHoldOrder(o)) continue;
+    if (injected.has(o.id) && (hadBaseline || o.id.startsWith("pending:"))) continue;
     if (!wouldHaveHit(o, state.mark, state.factor)) continue;
     filledIds.add(o.id);
     closeOrderRecord(state, o, "filled", reducePnl(state, o.side, o.price, o.qty));
+    noteMissing(o, "left the book and price traded through");
     const fill: Fill = {
       orderId: o.id,
       side: o.side,
@@ -503,10 +545,11 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   for (const order of vanished) {
     if (filledIds.has(order.id)) continue;
     closeOrderRecord(state, order, "canceled");
+    const tag = injected.has(order.id) ? "missing from book" : "order gone";
     pushLog(
       state,
       "info",
-      `order gone ${order.side.toUpperCase()} ${order.price.toFixed(5)} — not a fill (pos ${prevSize.toFixed(1)} → ${nextSize.toFixed(1)})`,
+      `${tag} ${order.side.toUpperCase()} ${order.price.toFixed(5)} — not a fill (pos ${prevSize.toFixed(1)} → ${nextSize.toFixed(1)})`,
     );
   }
 
@@ -917,18 +960,64 @@ function noteImpulsePct(state: EngineState, force: boolean) {
   }
 }
 
+function openJournalFor(state: EngineState, order: GridOrder): OrderRecord | undefined {
+  const symbol = state.config.market.symbol;
+  const byEx = state.orderLog.find(
+    (r) => r.status === "open" && r.symbol === symbol && r.exchangeId === order.id,
+  );
+  if (byEx) return byEx;
+  return [...state.orderLog]
+    .reverse()
+    .find(
+      (r) =>
+        r.status === "open" &&
+        r.symbol === symbol &&
+        r.side === order.side &&
+        sameRung(r.price, order.price, state.factor),
+    );
+}
+
 function carryJournal(state: EngineState, prev: GridOrder[], order: GridOrder): GridOrder {
   if (order.journalId) return order;
   const hit = prev.find(
     (p) => p.journalId && p.side === order.side && (p.id === order.id || sameRung(p.price, order.price, state.factor)),
   );
-  if (!hit?.journalId) return order;
-  const rec = state.orderLog.find((r) => r.id === hit.journalId && r.status === "open");
-  if (rec && rec.exchangeId !== order.id) {
+  if (hit?.journalId) {
+    const rec = state.orderLog.find((r) => r.id === hit.journalId && r.status === "open");
+    if (rec && rec.exchangeId !== order.id) {
+      rec.exchangeId = order.id;
+      pushOrderEvent(state, rec, "update");
+    }
+    return { ...order, journalId: hit.journalId };
+  }
+  const rec = openJournalFor(state, order);
+  if (!rec) return order;
+  if (rec.exchangeId !== order.id) {
     rec.exchangeId = order.id;
     pushOrderEvent(state, rec, "update");
   }
-  return { ...order, journalId: hit.journalId };
+  return { ...order, journalId: rec.id };
+}
+
+/** Resume the same order rows after a restart. Does not emit events for rows already on disk. */
+export function restoreOrderLog(state: EngineState, records: OrderRecord[]): number {
+  const symbol = state.config.market.symbol;
+  const mine = records.filter(
+    (r) => r && r.symbol === symbol && r.id && (r.side === "buy" || r.side === "sell"),
+  );
+  const open = mine.filter((r) => r.status === "open");
+  const closed = mine.filter((r) => r.status !== "open").sort((a, b) => a.placedAt - b.placedAt);
+  const keepClosed = Math.max(0, ORDER_LOG_LIMIT - open.length);
+  state.orderLog = [...closed.slice(-keepClosed), ...open].map((r) => ({ ...r }));
+  let seq = state.journalSeq;
+  const prefix = `${symbol}-`;
+  for (const rec of mine) {
+    if (!rec.id.startsWith(prefix)) continue;
+    const n = Number(rec.id.slice(rec.id.lastIndexOf("-") + 1));
+    if (Number.isFinite(n) && n >= seq) seq = n + 1;
+  }
+  state.journalSeq = seq;
+  return state.orderLog.length;
 }
 
 function placeLimit(state: EngineState, side: Side, target: number, why: string, opts: PlaceOpts = {}): boolean {
@@ -1076,6 +1165,7 @@ function chaseParked(state: EngineState) {
     if (!ticket) continue;
     state.orders = state.orders.filter((o) => o.id !== order.id);
     emitCancel(state, order, "parked bunch still on book");
+    closeOrderRecord(state, order, "canceled");
   }
 }
 
@@ -1105,6 +1195,7 @@ function absorbCloseHold(
     if (!isHoldOrder(order) || order.impulseProbe || order.side !== side || !inProximity(extreme, order.price, prox)) continue;
     hits.push({ price: order.price, qty: order.qty });
     emitCancel(state, order, "reached inside spacing of old bunch");
+    closeOrderRecord(state, order, "canceled");
     state.orders = state.orders.filter((o) => o.id !== order.id);
     forgetOpenHold(state, order);
   }

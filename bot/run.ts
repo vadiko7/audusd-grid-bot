@@ -14,8 +14,9 @@ import {
   step,
   buyCapUsd,
   buyUsedUsd,
+  restoreOrderLog,
 } from "../src/lib/grid/engine.ts";
-import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent } from "../src/lib/grid/types.ts";
+import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent, OrderRecord } from "../src/lib/grid/types.ts";
 import { sameRung, baseQty } from "../src/lib/grid/math.ts";
 import { fetchAccount, fetchActiveOrders, fetchMark, restBlockedFor, restReady, sendTx } from "./rest.ts";
 import { createAuthToken, dropSigner, refreshNonce, signCreateLimit, type LighterCreds } from "./signer.ts";
@@ -93,6 +94,9 @@ type SavedSettings = {
       reliefBaseline?: number;
       reliefPrice?: number;
       upProbe?: boolean;
+      positionSize?: number;
+      positionEntry?: number;
+      positionSeen?: boolean;
     }
   >;
   orderNotional?: number;
@@ -278,6 +282,9 @@ function saveSettings(book: {
     openHolds: Array<{ side: string; price: number; qty: number; reduceOnly?: boolean; parked?: boolean }>;
     relief: { qty: number; baselinePos: number; price: number } | null;
     upProbe: boolean;
+    position: { size: number; entry: number };
+    positionTracked: boolean;
+    accountSource: string;
   };
 }) {
   mkdirSync(path.dirname(SETTINGS_PATH), { recursive: true });
@@ -317,6 +324,9 @@ function saveSettings(book: {
     reliefBaseline: book.engine.relief?.baselinePos,
     reliefPrice: book.engine.relief?.price,
     upProbe: book.engine.upProbe || undefined,
+    positionSize: book.engine.positionTracked ? book.engine.position.size : undefined,
+    positionEntry: book.engine.positionTracked ? book.engine.position.entry : undefined,
+    positionSeen: book.engine.positionTracked || undefined,
   };
   writeFileSync(SETTINGS_PATH, `${JSON.stringify({ ...prev, markets }, null, 2)}\n`);
 }
@@ -412,6 +422,11 @@ function makeBook(market: MarketProfile): Book {
   const reliefPrice = Number(savedM?.reliefPrice);
   if (reliefQty > 0 && reliefPrice > 0 && Number.isFinite(reliefBaseline)) {
     engine.relief = { qty: reliefQty, baselinePos: reliefBaseline, price: reliefPrice };
+  }
+  if (savedM?.positionSeen && Number.isFinite(Number(savedM.positionSize))) {
+    const entry = Number(savedM.positionEntry);
+    engine.position = { size: Number(savedM.positionSize), entry: Number.isFinite(entry) ? entry : 0 };
+    engine.positionTracked = true;
   }
   const persisted = loadOwned()[market.symbol] ?? emptyOwned();
   return { market, engine, mark: 0, markAt: 0, live: null, owned: persisted, lastManualSkip: -1, workingAll: [], manuals: [], giveUp: new Set() };
@@ -675,7 +690,7 @@ async function tick() {
         mark: book.mark,
         live: book.live,
       });
-        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length) saveSettings(book);
+        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked) saveSettings(book);
     }
     flushOrderLog();
     drainAndSend();
@@ -824,42 +839,93 @@ function appendSavedFill(ev: OrderEvent) {
   appendFileSync(FILL_CSV_PATH, cells.map(csvCell).join(",") + "\n");
 }
 
-function rebuildOrdersFromJsonl(): number {
-  if (!existsSync(ORDER_JSONL_PATH)) return 0;
-  const text = readFileSync(ORDER_JSONL_PATH, "utf8");
-  let events = 0;
-  orderRows.clear();
-  for (const line of text.split(/\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let ev: OrderEvent;
-    try {
-      ev = JSON.parse(trimmed) as OrderEvent;
-    } catch {
-      continue;
-    }
-    if (!ev?.id || !ev.symbol) continue;
-    orderRows.set(historyKey(ev.symbol, ev.id, ev.placedAt), orderCells(ev));
-    events++;
-  }
-  return events;
+function applyHistoryEvent(ev: OrderEvent): boolean {
+  if (!ev?.id || !ev.symbol) return false;
+  orderRows.set(historyKey(ev.symbol, ev.id, ev.placedAt), orderCells(ev));
+  return true;
 }
 
-function loadOrderCsv() {
-  const events = rebuildOrdersFromJsonl();
-  if (events > 0) {
-    writeOrderCsv();
-    log(`order history ${orderRows.size} orders from ${events} events`);
-    return;
-  }
-  if (!existsSync(ORDER_CSV_PATH)) return;
+function loadCsvRows(): number {
+  if (!existsSync(ORDER_CSV_PATH)) return 0;
   const lines = readFileSync(ORDER_CSV_PATH, "utf8").split(/\r?\n/).filter((l) => l.trim());
+  let n = 0;
   for (const line of lines.slice(1)) {
     const cells = splitCsv(line);
     if (!cells[0]) continue;
     const key = cells[1] && cells[2] ? historyKey(cells[1], cells[0], cells[2]) : cells[0];
     orderRows.set(key, cells);
+    n++;
   }
+  return n;
+}
+
+function replayJsonl(): number {
+  if (!existsSync(ORDER_JSONL_PATH)) return 0;
+  const text = readFileSync(ORDER_JSONL_PATH, "utf8");
+  let events = 0;
+  for (const line of text.split(/\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      if (applyHistoryEvent(JSON.parse(trimmed) as OrderEvent)) events++;
+    } catch {
+      continue;
+    }
+  }
+  return events;
+}
+
+function loadOrderCsv() {
+  orderRows.clear();
+  const fromCsv = loadCsvRows();
+  const events = replayJsonl();
+  if (orderRows.size) writeOrderCsv();
+  log(`order history ${orderRows.size} orders (csv ${fromCsv}, events ${events})`);
+}
+
+function recordFromCells(cells: string[]): OrderRecord | null {
+  const id = cells[0] ?? "";
+  const symbol = cells[1] ?? "";
+  const side = cells[3];
+  if (!id || !symbol || (side !== "buy" && side !== "sell")) return null;
+  const placedAt = new Date(cells[2] ?? "").getTime();
+  if (!Number.isFinite(placedAt)) return null;
+  const status = cells[13];
+  if (status !== "open" && status !== "filled" && status !== "canceled") return null;
+  const impulse = cells[9] === "buy" || cells[9] === "sell" ? cells[9] : "none";
+  const closedMs = cells[14] ? new Date(cells[14]).getTime() : NaN;
+  const closePx = cells[15] === "" || cells[15] == null ? null : Number(cells[15]);
+  const pnl = cells[16] === "" || cells[16] == null ? null : Number(cells[16]);
+  return {
+    id,
+    exchangeId: cells[17] || id,
+    symbol,
+    side,
+    price: Number(cells[4]) || 0,
+    qty: Number(cells[5]) || 0,
+    notional: Number(cells[6]) || 0,
+    reduceOnly: cells[7] === "1",
+    why: cells[8] ?? "",
+    impulse,
+    impulsePct: Number(cells[10]) || 0,
+    impulsePctAtPlace: Number(cells[11]) || 0,
+    placedAt,
+    mark: Number(cells[12]) || 0,
+    status,
+    closedAt: Number.isFinite(closedMs) ? closedMs : null,
+    closePx: closePx != null && Number.isFinite(closePx) ? closePx : null,
+    pnl: pnl != null && Number.isFinite(pnl) ? pnl : null,
+  };
+}
+
+function recordsFor(symbol: string): OrderRecord[] {
+  const out: OrderRecord[] = [];
+  for (const cells of orderRows.values()) {
+    if (cells[1] !== symbol) continue;
+    const rec = recordFromCells(cells);
+    if (rec) out.push(rec);
+  }
+  return out;
 }
 
 function splitCsv(line: string): string[] {
@@ -1089,6 +1155,12 @@ async function main() {
   );
   loadOrderCsv();
   for (const b of books) {
+    const n = restoreOrderLog(b.engine, recordsFor(b.market.symbol));
+    const open = b.engine.orderLog.filter((r) => r.status === "open").length;
+    log(`${b.market.symbol} order book restored ${n} rows, ${open} still open`);
+    if (b.engine.positionTracked) {
+      log(`${b.market.symbol} position baseline ${b.engine.position.size} @ ${b.engine.position.entry}`);
+    }
     if (b.engine.lastFillPrice) {
       log(`${b.market.symbol} lastFill restored ${b.engine.lastFillPrice}  $/lvl ${b.engine.config.orderNotional}`);
     } else {
@@ -1127,7 +1199,7 @@ async function main() {
           `${book.market.symbol} live equity $${book.engine.accountEquity?.toFixed(2)} pos ${book.engine.position.size} mark ${book.mark} remaining $${remainingCapacity(book.engine).toFixed(0)} foreignMargin $${book.engine.foreignMargin.toFixed(2)}`,
         );
         if (WANT_ARM) setArmed(book.engine, true);
-        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length) saveSettings(book);
+        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked) saveSettings(book);
         for (const l of book.engine.logs.slice(-8)) {
           if (
             l.level === "gate" ||

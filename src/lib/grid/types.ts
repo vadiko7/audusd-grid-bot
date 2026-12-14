@@ -199,6 +199,8 @@ export type EngineState = {
   /** Events emitted this step. The process appends them to data/orders.csv. */
   orderEvents: OrderEvent[];
   journalSeq: number;
+  /** True after a live position has been saved. A restart can then see fills that happened while down. */
+  positionTracked: boolean;
   /** This up-impulse already sent its one buy. Cleared when the leg ends. */
   upProbe: boolean;
   /** Excursion of the leg that just ended. Cool-catch orders inherit it. */

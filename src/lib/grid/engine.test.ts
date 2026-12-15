@@ -2355,6 +2355,46 @@ describe("proximity leftovers", () => {
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "b0"));
   });
 
+  it("ANT does not add a bid or ask next to a ladder it does not own", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    s.lastFillPrice = 122;
+    s.lastFillAt = 1;
+    s.position = { size: 3.98, entry: 129.14 };
+    setArmed(s, true);
+    const manual = (id: string, side: "buy" | "sell", price: number, qty: number): GridOrder => ({
+      id,
+      side,
+      price,
+      qty,
+      notional: qty * price,
+      placedAt: 1,
+      mine: false,
+    });
+    const orders = [
+      ...[127.73, 126.39, 124.67, 123.98, 123.24, 122.44, 121.46, 119.87, 118.52].map((price, i) =>
+        manual(`b${i}`, "buy", price, 0.2),
+      ),
+      ...[132.29, 131.66, 131.64, 131.09, 130.94].map((price, i) => manual(`s${i}`, "sell", price, 0.1)),
+    ];
+    step(s, { now: 5_000, mark: 129.67, live: liveAccount({
+      equity: 10_000,
+      position: { size: 3.98, entry: 129.14 },
+      positionNotional: 3.98 * 129.67,
+      orders: [],
+    }) });
+    step(s, { now: 8_000, mark: 129.67, live: liveAccount({
+      equity: 10_000,
+      position: { size: 3.98, entry: 129.14 },
+      positionNotional: 3.98 * 129.67,
+      orders,
+    }) });
+    assert.equal(s.impulse, "buy");
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy"), "no bid beside the existing buys");
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell"), "no ask beside the existing sells");
+    assert.ok(!s.actions.some((a) => a.type === "cancel"), "manuals are not cancelled");
+    assert.equal(s.orders.filter((o) => o.side === "buy" && o.mine === false).length, 9);
+  });
+
   it("ANT shallow dip does not restock the bid ladder under a live up move", () => {
     const s = createInitialState({ market: ANT, startingEquity: 10_000 });
     s.lastFillPrice = 122;

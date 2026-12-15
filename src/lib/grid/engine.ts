@@ -593,6 +593,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
 
 function dedupRungs(state: EngineState, orders: GridOrder[]): GridOrder[] {
   const keep: GridOrder[] = [];
+  const drop: GridOrder[] = [];
   for (const o of orders) {
     const i = keep.findIndex((k) => k.side === o.side && sameRung(k.price, o.price, state.factor));
     if (i < 0) {
@@ -601,13 +602,46 @@ function dedupRungs(state: EngineState, orders: GridOrder[]): GridOrder[] {
     }
     const cur = keep[i]!;
     if (cur.id.startsWith("pending:") && !o.id.startsWith("pending:")) {
+      drop.push(cur);
       keep[i] = o;
       continue;
     }
-    if (o.id.startsWith("pending:")) continue;
-    keep.push(o);
+    if (o.id.startsWith("pending:")) {
+      drop.push(o);
+      continue;
+    }
+    const curMine = isMineOrder(cur);
+    const oMine = isMineOrder(o);
+    if (!curMine && !oMine) {
+      keep.push(o);
+      continue;
+    }
+    if (oMine && !curMine) {
+      drop.push(o);
+      continue;
+    }
+    if (curMine && !oMine) {
+      drop.push(cur);
+      keep[i] = o;
+      continue;
+    }
+    if (o.qty > cur.qty + 1e-12) {
+      drop.push(cur);
+      keep[i] = o;
+    } else {
+      drop.push(o);
+    }
   }
-  return keep;
+  for (const o of drop) {
+    if (o.id.startsWith("pending:")) {
+      suppressPendingPlace(state, o);
+      continue;
+    }
+    if (!isMineOrder(o)) continue;
+    dropOrder(state, o, "keep 2 — same rung");
+  }
+  const dropped = new Set(drop.map((o) => o.id));
+  return keep.filter((o) => !dropped.has(o.id));
 }
 
 function applyHoldFlags(state: EngineState, prev: GridOrder[], next: GridOrder[]): GridOrder[] {
@@ -709,6 +743,20 @@ type PlaceOpts = {
   /** Up-impulse probe. Not an old bunch for the cool to absorb. */
   impulseProbe?: boolean;
 };
+
+/** Any order, bot or manual, inside this many rungs blocks another one. Proximity alone is one rung. */
+const CROWD_RUNGS = 4;
+
+function crowdBandPct(state: EngineState): number {
+  return Math.max(state.config.market.proximityMinPct, state.config.market.defaultSpacingPct * CROWD_RUNGS);
+}
+
+function orderWithinBand(state: EngineState, side: Side, target: number): GridOrder | undefined {
+  const band = crowdBandPct(state);
+  return state.orders.find(
+    (o) => o.side === side && (sameRung(o.price, target, state.factor) || inProximity(o.price, target, band)),
+  );
+}
 
 function gateCandidate(state: EngineState, side: Side, target: number, opts: PlaceOpts = {}): GateFail | null {
   if (!state.config.armed) return { reason: "disarmed" };
@@ -2071,6 +2119,7 @@ function placeImpulseUpSell(state: EngineState, buyPx: number, pct: number) {
   if (!(state.position.size > 1e-12)) return;
   const m = state.config.market;
   const sellPx = upLevel(buyPx, tpFactorOf(m, state.factor), m.priceDecimals);
+  if (orderWithinBand(state, "sell", sellPx)) return;
   let sellQty = baseQty(sellPx, state.config.orderNotional, m.sizeDecimals);
   sellQty = liftQtyToMins(state, sellQty, sellPx);
   sellQty = roundQty(Math.min(sellQty, state.position.size), m.sizeDecimals);
@@ -2110,6 +2159,16 @@ function maybePlaceImpulseUpBuy(state: EngineState) {
   const pct = impulseMovePct(state);
   const m = state.config.market;
   const price = roundPrice(state.mark, m.priceDecimals);
+  const crowdedBuy = orderWithinBand(state, "buy", price);
+  if (crowdedBuy) {
+    state.upProbe = true;
+    pushLog(
+      state,
+      "impulse",
+      `impulse-up buy skipped — ${crowdedBuy.price.toFixed(m.priceDecimals)} already within ${crowdBandPct(state).toFixed(2)}% (Δ ${pct.toFixed(3)}%)`,
+    );
+    return;
+  }
   if (!underBuyCap(state)) {
     state.upProbe = true;
     pushLog(state, "impulse", `impulse-up buy skipped — buy cap (Δ ${pct.toFixed(3)}%)`);

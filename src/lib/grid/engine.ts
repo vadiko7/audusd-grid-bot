@@ -687,8 +687,8 @@ function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungO
   return state.orders.some((o) => {
     if (side && o.side !== side) return false;
     if (sameRung(o.price, target, state.factor)) return true;
-    // A hold sitting on the ±1 price (tighter than one rung) is that level, not a second order.
-    if (!opts?.rungOnly && isHoldOrder(o) && isAccumulate(state) && stepsAway(o.price, target, state.factor) < 0.5) {
+    // One hold within a step and a half of this level already is that side.
+    if (!opts?.rungOnly && isHoldOrder(o) && isAccumulate(state) && stepsAway(o.price, target, state.factor) <= 1.5) {
       return true;
     }
     if (opts?.rungOnly || isHoldOrder(o)) return false;
@@ -1232,6 +1232,14 @@ function resolveParkedHolds(
   const addFloor = (side: Side, qty: number) => {
     floorQty[side] = (floorQty[side] ?? 0) + qty;
   };
+  const parked = state.openHolds.filter((t) => t.parked);
+  const restore = new Set<OpenHold>();
+  for (const side of ["buy", "sell"] as const) {
+    if (side === "buy" && upLegOpen(state)) continue;
+    const group = parked.filter((t) => t.side === side);
+    if (group.length === 0) continue;
+    restore.add(group.reduce((a, b) => (Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b)));
+  }
   for (const ticket of state.openHolds) {
     if (!ticket.parked) {
       next.push(ticket);
@@ -1246,6 +1254,19 @@ function resolveParkedHolds(
         "impulse",
         `bunch ${ticket.side.toUpperCase()} ${px} price went farther (${extreme.toFixed(m.priceDecimals)}) — reopen accumulated size`,
       );
+      continue;
+    }
+    if (!restore.has(ticket)) {
+      if (ticket.side === "buy" && upLegOpen(state)) {
+        const nearest = parked
+          .filter((t) => t.side === "buy")
+          .reduce((a, b) => (Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b));
+        if (ticket === nearest) {
+          next.push(ticket);
+          continue;
+        }
+      }
+      pushLog(state, "impulse", `bunch ${ticket.side.toUpperCase()} ${px} dropped — not the live order`);
       continue;
     }
     ticket.parked = false;
@@ -1286,12 +1307,103 @@ function forgetOpenHold(state: EngineState, order: GridOrder) {
   state.holdIds = state.holdIds.filter((id) => id !== order.id);
 }
 
+function upLegOpen(state: EngineState): boolean {
+  if (!isAccumulate(state) || !(state.mark > 0)) return false;
+  if (state.impulse === "buy") return true;
+  if (state.campaignSide !== "buy" || !(state.campaignExtreme != null && state.campaignExtreme > 0)) return false;
+  const retrace = ((state.campaignExtreme - state.mark) / state.campaignExtreme) * 100;
+  return retrace + 1e-9 < state.config.market.impulseCoolPct;
+}
+
+/** A new bid more than one rung under the mark is the ladder, not the live −1. */
+function buyTooDeep(state: EngineState, price: number): boolean {
+  if (!(state.mark > 0) || !(price > 0) || price >= state.mark) return false;
+  return stepsAway(price, state.mark, state.factor) > 2;
+}
+
+/** One bot order per side. A hot up leg keeps the order nearest the mark, not the old ±1. */
+function keepOnePerSide(state: EngineState) {
+  if (!isAccumulate(state) || !(state.mark > 0)) return;
+  const levels = fillAnchor(state) ? validLevels(state) : null;
+  const anchor = fillAnchor(state);
+  const followMark =
+    state.impulse !== "none" ||
+    upLegOpen(state) ||
+    (anchor != null && state.mark > anchor && stepsAway(anchor, state.mark, state.factor) > 2);
+  const score = (order: GridOrder, target: number) => {
+    const probe =
+      order.impulseProbe &&
+      ((state.impulse === "buy" && order.side === "buy") || (state.impulse === "sell" && order.side === "sell"));
+    if (probe) return -1;
+    if (followMark || !(target > 0)) return Math.abs(order.price - state.mark);
+    return Math.abs(order.price - target);
+  };
+  const drop: GridOrder[] = [];
+  for (const side of ["buy", "sell"] as const) {
+    const mine = state.orders.filter((o) => isMineOrder(o) && o.side === side);
+    if (mine.length <= 1) continue;
+    const target = levels ? (side === "buy" ? levels.buy : levels.sell) : 0;
+    const ranked = mine.slice().sort((a, b) => {
+      const d = score(a, target) - score(b, target);
+      if (Math.abs(d) > 1e-9) return d;
+      return b.placedAt - a.placedAt;
+    });
+    const best = ranked[0]!;
+    // After a real cool, one older non-probe hold may stay. Neighbors on the ladder may not.
+    const bunch =
+      state.impulse === "none" && !upLegOpen(state)
+        ? ranked.find(
+            (o) =>
+              o.id !== best.id &&
+              isHoldOrder(o) &&
+              !o.impulseProbe &&
+              stepsAway(o.price, best.price, state.factor) >= 1.5,
+          )
+        : undefined;
+    for (const order of mine) {
+      if (order.id !== best.id && order.id !== bunch?.id) drop.push(order);
+    }
+  }
+  if (drop.length === 0) return;
+  const ids = new Set(drop.map((o) => o.id));
+  for (const order of drop) {
+    suppressPendingPlace(state, order);
+    dropOrder(state, order, "keep 2 — one order per side");
+  }
+  state.orders = state.orders.filter((o) => !ids.has(o.id));
+  const live = new Set(state.orders.map((o) => o.id));
+  state.holdIds = state.holdIds.filter((id) => live.has(id));
+  state.openHolds = state.openHolds.filter(
+    (t) => t.parked || state.orders.some((o) => o.side === t.side && sameRung(o.price, t.price, state.factor)),
+  );
+}
+
 function reopenMissingHolds(state: EngineState) {
   if (!state.config.armed || state.accountSource !== "live" || state.openHolds.length === 0) return;
+  const pending: OpenHold[] = [];
   for (const ticket of state.openHolds) {
     const resting = state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor));
     if (resting || ticket.parked) continue;
     if (state.now - (ticket.triedAt ?? 0) < 20_000) continue;
+    pending.push(ticket);
+  }
+  const allow = new Set<OpenHold>();
+  for (const side of ["buy", "sell"] as const) {
+    if (side === "buy" && upLegOpen(state)) continue;
+    const group = pending.filter((t) => t.side === side);
+    if (group.length === 0) continue;
+    if (state.orders.some((o) => isMineOrder(o) && o.side === side)) continue;
+    const best = group.reduce((a, b) =>
+      Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b,
+    );
+    allow.add(best);
+  }
+  if (pending.some((t) => !allow.has(t))) {
+    const drop = new Set(pending.filter((t) => !allow.has(t)));
+    state.openHolds = state.openHolds.filter((t) => !drop.has(t));
+  }
+  for (const ticket of pending) {
+    if (!allow.has(ticket)) continue;
     ticket.triedAt = state.now;
     placeLimit(state, ticket.side, ticket.price, "reopen impulse until fill", {
       qty: ticket.qty,
@@ -1329,7 +1441,7 @@ function cancelAll(state: EngineState, reason: string) {
 
 function dropOrder(state: EngineState, order: GridOrder, why: string) {
   if (!isMineOrder(order)) return;
-  const releaseHold = /disarm|flatten|proximity|left the mark/i.test(why);
+  const releaseHold = /disarm|flatten|proximity|left the mark|keep 2/i.test(why);
   if (isHoldOrder(order) && !releaseHold) {
     pushLog(state, "info", `hold ${order.side.toUpperCase()} ${order.price.toFixed(state.config.market.priceDecimals)} — leave until fill (${why})`);
     return;
@@ -1545,7 +1657,12 @@ export function maintainPair(state: EngineState, why: string) {
     if (state.impulse === "buy") return;
     if (state.impulse !== "none") return;
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
-    const needBuy = underBuyCap(state) && state.impulse === "none" && !hasNear(state, levels.buy, "buy");
+    const needBuy =
+      underBuyCap(state) &&
+      state.impulse === "none" &&
+      !upLegOpen(state) &&
+      !buyTooDeep(state, levels.buy) &&
+      !hasNear(state, levels.buy, "buy");
     if (why.startsWith("arm") || needSell || needBuy) {
       pushLog(
         state,
@@ -1600,7 +1717,7 @@ function postFillMissed(state: EngineState, fill: Fill) {
       return;
     }
     if (!isFlat(state) && !hasNear(state, up, "sell")) placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true });
-    if (underBuyCap(state) && !hasNear(state, down, "buy")) placeLimit(state, "buy", down, "post-fill −1");
+    if (underBuyCap(state) && !upLegOpen(state) && !buyTooDeep(state, down) && !hasNear(state, down, "buy")) placeLimit(state, "buy", down, "post-fill −1");
     return;
   }
   if (state.impulse !== "none") {
@@ -2291,12 +2408,26 @@ function impulseCoolCatch(state: EngineState): void {
 
 function runArmedCycle(state: EngineState) {
   if (state.impulse === "none" && !state.impulseJustCooled) {
+    const parked = state.openHolds.filter((t) => t.parked);
+    const keepTicket = new Set<OpenHold>();
+    for (const side of ["buy", "sell"] as const) {
+      const group = parked.filter((t) => t.side === side);
+      if (group.length === 0) continue;
+      const nearest = group.reduce((a, b) =>
+        Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b,
+      );
+      keepTicket.add(nearest);
+    }
+    if (parked.some((t) => !keepTicket.has(t))) {
+      state.openHolds = state.openHolds.filter((t) => !t.parked || keepTicket.has(t));
+    }
     for (const ticket of state.openHolds) {
       if (!ticket.parked) continue;
+      if (ticket.side === "buy" && upLegOpen(state)) continue;
       ticket.parked = false;
       ticket.triedAt = state.now;
       const resting = state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor));
-      if (resting) continue;
+      if (resting || hasNear(state, ticket.price, ticket.side)) continue;
       placeLimit(state, ticket.side, ticket.price, "restore bunch — impulse ended", {
         qty: ticket.qty,
         reduceOnly: ticket.reduceOnly,
@@ -2350,6 +2481,7 @@ function runArmedCycle(state: EngineState) {
   }
 
   if (!waitFill && !state.impulseArmNext) maintainPair(state, "maintain ±1");
+  if (isAccumulate(state)) keepOnePerSide(state);
 }
 
 export function step(state: EngineState, input: StepInput): EngineState {

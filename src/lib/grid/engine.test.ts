@@ -1458,9 +1458,8 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs((s.lastFillPrice ?? 0) - mid) < 0.05);
     const buy = downLevel(s.lastFillPrice ?? mid, SPCX.defaultFactor, SPCX.priceDecimals);
     assert.ok(
-      s.orders.some((o) => o.side === "buy" && !o.holdUntilFill && Math.abs(o.price - buy) < 0.05) ||
-        s.actions.some((a) => a.type === "place" && a.side === "buy" && Math.abs(a.price - buy) < 0.05),
-      "±1 after bunch",
+      !s.orders.some((o) => o.side === "buy" && !o.holdUntilFill && Math.abs(o.price - buy) < 0.05),
+      "cool buy already covers this side — no second buy under it",
     );
     assert.ok(!s.actions.some((a) => a.type === "place" && a.why.includes("catch-exit")));
   });
@@ -2279,7 +2278,7 @@ describe("proximity leftovers", () => {
     };
   }
 
-  it("ANT cancels the stale ladder and keeps the ±1, the one-rung bunch, and a manual", () => {
+  it("ANT cancels the stale ladder and the extra bunch, and keeps the ±1 plus a manual", () => {
     const s = createInitialState({ market: ANT, startingEquity: 10_000 });
     const last = 121.26;
     const lv = levelsFromAnchor(last, ANT, ANT.defaultFactor);
@@ -2313,7 +2312,7 @@ describe("proximity leftovers", () => {
       }),
     });
     assert.ok(s.orders.some((o) => o.id === "bid-lvl"), "±1 buy stays");
-    assert.ok(s.orders.some((o) => o.id === "bid-bunch"), "one-rung bunch stays even though it is inside 0.85%");
+    assert.ok(!s.orders.some((o) => o.id === "bid-bunch"), "bunch does not sit beside the ±1");
     assert.ok(!s.orders.some((o) => o.id === "bid-far"), "old ladder away from last fill is cancelled");
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "bid-far"));
     assert.ok(s.orders.some((o) => o.id === "manual"));
@@ -2323,6 +2322,72 @@ describe("proximity leftovers", () => {
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ask-dup"));
     assert.ok(!s.actions.some((a) => a.type === "cancel" && a.orderId === "manual"));
     assert.ok(!s.openHolds.some((t) => Math.abs(t.price - dupHi) < 0.02 || Math.abs(t.price - dupLo) < 0.02));
+  });
+
+  it("ANT up impulse cuts a resting ladder to one per side and does not buy under it", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    s.lastFillPrice = 122;
+    s.lastFillAt = 1;
+    s.position = { size: 1, entry: 120 };
+    setArmed(s, true);
+    const live = (mark: number, orders: GridOrder[]) =>
+      liveAccount({
+        equity: 10_000,
+        position: { size: 1, entry: 120 },
+        positionNotional: mark,
+        orders,
+      });
+    step(s, { now: 5_000, mark: 129.71, live: live(129.71, []) });
+    assert.equal(s.impulse, "buy");
+    const ladder = [118.52, 119.87, 122.44, 126.37].map((price, i) =>
+      ord(`b${i}`, "buy", price, 0.2),
+    );
+    ladder.push(ord("s0", "sell", 130.09, 0.1), ord("s1", "sell", 131.4, 0.1));
+    step(s, { now: 8_000, mark: 129.9, live: live(129.9, ladder) });
+    assert.equal(s.impulse, "buy", "rip is still the up leg");
+    const buys = s.orders.filter((o) => o.mine !== false && o.side === "buy");
+    const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
+    assert.ok(buys.length <= 1, `buys ${buys.map((o) => o.price).join(",")}`);
+    assert.ok(sells.length <= 1, `sells ${sells.map((o) => o.price).join(",")}`);
+    if (buys.length === 1) assert.ok(buys[0]!.price >= 126.37);
+    if (sells.length === 1) assert.ok(Math.abs(sells[0]!.price - 130.09) < 0.02);
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy" && a.price < 129));
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "b0"));
+  });
+
+  it("ANT shallow dip does not restock the bid ladder under a live up move", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    s.lastFillPrice = 122;
+    s.lastFillAt = 1;
+    s.position = { size: 3.97, entry: 126 };
+    setArmed(s, true);
+    const live = (mark: number, orders: GridOrder[]) =>
+      liveAccount({
+        equity: 10_000,
+        position: { size: 3.97, entry: 126 },
+        positionNotional: 3.97 * mark,
+        orders,
+      });
+    const bids = [118.52, 119.87, 121.46, 122.44, 123.24, 123.98, 124.67, 126.39, 127.73];
+    const ladder = bids.map((price, i) => ord(`b${i}`, "buy", price, 0.2));
+    ladder.push(ord("s0", "sell", 130.94, 0.34), ord("s1", "sell", 131.94, 0.1), ord("s2", "sell", 132.29, 0.1));
+    step(s, { now: 5_000, mark: 129.67, live: live(129.67, []) });
+    assert.equal(s.impulse, "buy");
+    step(s, { now: 8_000, mark: 129.67, live: live(129.67, ladder) });
+    const buys = s.orders.filter((o) => o.mine !== false && o.side === "buy");
+    const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
+    assert.ok(buys.length <= 1, `hot buys ${buys.map((o) => o.price).join(",")}`);
+    assert.ok(sells.length <= 1, `hot sells ${sells.map((o) => o.price).join(",")}`);
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy" && a.price < 127));
+    const dip = roundPrice(129.67 * (1 - 0.003), ANT.priceDecimals);
+    const resting = s.orders.filter((o) => !o.id.startsWith("pending:"));
+    step(s, { now: 12_000, mark: dip, live: live(dip, resting) });
+    const buysAfter = s.orders.filter((o) => o.mine !== false && o.side === "buy");
+    assert.ok(buysAfter.length <= 1, `after dip buys ${buysAfter.map((o) => o.price).join(",")}`);
+    assert.ok(
+      !s.actions.some((a) => a.type === "place" && a.side === "buy" && a.price < dip),
+      "shallow dip must not place a buy under the market",
+    );
   });
 
   it("TSLA drops a stale bid line that is not the ±1 around last fill", () => {
@@ -2360,7 +2425,7 @@ describe("proximity leftovers", () => {
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "far"));
   });
 
-  it("keeps the up-impulse probe and the one-rung bunch, cancels a third sell inside proximity", () => {
+  it("keeps one sell at the ±1 and cancels the bunch, the probe, and a third sell", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 8_000 });
     const last = 140;
     const lv = levelsFromAnchor(last, SPCX, SPCX.defaultFactor);
@@ -2389,9 +2454,10 @@ describe("proximity leftovers", () => {
     });
     assert.equal(s.impulse, "none");
     assert.ok(s.orders.some((o) => o.id === "ask-lvl"));
-    assert.ok(s.orders.some((o) => o.id === "ask-bunch"), "cool bunch one rung off ±1 stays");
-    assert.ok(s.orders.some((o) => o.id === "ask-probe" && o.impulseProbe));
+    assert.ok(!s.orders.some((o) => o.id === "ask-bunch"), "one rung off the ±1 is a second sell");
+    assert.ok(!s.orders.some((o) => o.id === "ask-probe"), "stale probe is not a third sell");
     assert.ok(!s.orders.some((o) => o.id === "ask-junk"));
+    assert.equal(s.orders.filter((o) => o.side === "sell" && o.mine !== false).length, 1);
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ask-junk"));
   });
 

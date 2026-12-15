@@ -224,7 +224,7 @@ function adoptOrders(book: Book, liveOrders: GridOrder[]) {
       o,
       book.engine.config.orderNotional,
       book.market.sizeDecimals,
-      [1, book.market.harvestSellFrac ?? 0.25, book.market.reloadSellFrac ?? 0.9],
+      [1, 2, 3, book.market.harvestSellFrac ?? 0.25, book.market.reloadSellFrac ?? 0.9],
       book.market.minQuoteNotional ?? 13,
     );
     if (ids.has(o.id)) {

@@ -3,7 +3,7 @@
 NATGAS + **SPCX**, **TSLA**, **ETH**, **GEV**, **XAU**, and **BTC** long accumulate. Headless on the Oracle VM.
 Keys live in `.env` on disk — fill once, systemd reads them after reboot.
 
-`MARKETS=NATGAS,SPCX,TSLA,ETH,GEV,XAU,BTC,ANT` (default; AUDUSD off). Sleeve = **full Lighter equity × weight** (10% cash unallocated, off-exchange ignored). Buy cap is **sleeve × 3** only — no cash-floor halt. On $10k: SPCX $1,850/$5,550 · GEV $1,700/$5,100 · XAU $1,500/$4,500 · TSLA $1,100/$3,300 · BTC $950/$2,850 · NATGAS $750/$2,250 · ETH $600/$1,800 · ANT $550/$1,650. Underweight (`w ≤ band_low`): `highest_lvl := mark`, every reduce-only sell is 25%. In/above band: ATH ratchets up only; sell ≥ ATH 25%, below 90%. `band_high` is informational. Entry 1 step; TP 1.1 steps reduce-only. Proximity **1.25 × spacing**, except ANT **0.85%**. Ticket $25, harvest floor $13. Impulse-cool catch-up is a **limit at mid**. Cap 8 levels from mid; leave 8 levels (no flip).
+`MARKETS=NATGAS,SPCX,TSLA,ETH,GEV,XAU,BTC,ANT` (default; AUDUSD off). Sleeve = **full Lighter equity × weight** (10% cash unallocated, off-exchange ignored). Buy cap is **sleeve × 3** only — no cash-floor halt. On $10k: SPCX $1,850/$5,550 · GEV $1,700/$5,100 · XAU $1,500/$4,500 · TSLA $1,100/$3,300 · BTC $950/$2,850 · NATGAS $750/$2,250 · ETH $600/$1,800 · ANT $550/$1,650. Underweight (`w ≤ band_low`): `highest_lvl := mark`, every reduce-only sell is 25%. In/above band: ATH ratchets up only; sell ≥ ATH 25%, below 90%. `band_high` is informational. Entry 1 step; TP 1.1 steps reduce-only. Proximity **1.25 × spacing**, except ANT **1.275%** (1.7 × 0.75%). Ticket $25, harvest floor $13. Impulse-cool catch-up is a **limit at mid**. Cap 8 levels from mid; leave 8 levels (no flip).
 
 ## First setup (VM)
 

@@ -2163,20 +2163,20 @@ describe("portfolio sleeves", () => {
     assert.equal(Math.round(buyCapUsd(s)), 5550);
   });
 
-  it("ANT uses 0.50% / 10x, impulse 0.70/0.20, proximity 0.85", () => {
+  it("ANT uses 0.75% / 10x, impulse 1.05/0.30, proximity 1.275", () => {
     assert.equal(ANT.marketId, 10902);
     assert.equal(ANT.maxLeverage, 10);
     assert.equal(ANT.orderNotional, 25);
-    assert.equal(ANT.defaultSpacingPct, 0.5);
-    assert.equal(ANT.impulseTriggerPct, 0.7);
-    assert.equal(ANT.impulseCoolPct, 0.2);
-    assert.equal(ANT.proximityMinPct, 0.85);
+    assert.equal(ANT.defaultSpacingPct, 0.75);
+    assert.equal(ANT.impulseTriggerPct, 1.05);
+    assert.equal(ANT.impulseCoolPct, 0.3);
+    assert.equal(ANT.proximityMinPct, 1.275);
     assert.equal(ANT.minBaseAmount, 0.1);
     assert.equal(ANT.bandLow, 0.05);
     const p = 118.4;
     const lv = levelsFromAnchor(p, ANT, ANT.defaultFactor);
-    assert.equal(lv.buy, roundPrice(p / 1.005, 2));
-    assert.equal(lv.sell, roundPrice(p * 1.005 ** 1.1, 2));
+    assert.equal(lv.buy, roundPrice(p / 1.0075, 2));
+    assert.equal(lv.sell, roundPrice(p * 1.0075 ** 1.1, 2));
   });
 
   it("underweight snaps highest_lvl to mark and sells 25%", () => {

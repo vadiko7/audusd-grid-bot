@@ -109,6 +109,9 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     campaignExtreme: null,
     campaignBunched: false,
     impulseAnchor: null,
+    stallSince: null,
+    stallHigh: null,
+    stallLow: null,
     relief: null,
     foreignMargin: 0,
     cancelSentAt: {},
@@ -721,12 +724,9 @@ function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungO
   return state.orders.some((o) => {
     if (side && o.side !== side) return false;
     if (sameRung(o.price, target, state.factor)) return true;
-    // One hold within a step and a half of this level already is that side.
-    if (!opts?.rungOnly && isHoldOrder(o) && isAccumulate(state) && stepsAway(o.price, target, state.factor) <= 1.5) {
-      return true;
-    }
-    if (opts?.rungOnly || isHoldOrder(o)) return false;
+    if (opts?.rungOnly) return false;
     if (!isMineOrder(o)) return false;
+    // Proximity is a percent of the price, same number on the card.
     return isAccumulate(state) && inProximity(o.price, target, prox);
   });
 }
@@ -738,25 +738,13 @@ type PlaceOpts = {
   allowImpulse?: boolean;
   allowExtra?: boolean;
   holdUntilFill?: boolean;
+  /** Cool bunch may sit on the rung of an older fill. */
+  ignoreJustFilled?: boolean;
   /** Cap-full dump clip: reduce-only even when the sell is below entry. */
   allowUnderwater?: boolean;
   /** Up-impulse probe. Not an old bunch for the cool to absorb. */
   impulseProbe?: boolean;
 };
-
-/** Any order, bot or manual, inside this many rungs blocks another one. Proximity alone is one rung. */
-const CROWD_RUNGS = 4;
-
-function crowdBandPct(state: EngineState): number {
-  return Math.max(state.config.market.proximityMinPct, state.config.market.defaultSpacingPct * CROWD_RUNGS);
-}
-
-function orderWithinBand(state: EngineState, side: Side, target: number): GridOrder | undefined {
-  const band = crowdBandPct(state);
-  return state.orders.find(
-    (o) => o.side === side && (sameRung(o.price, target, state.factor) || inProximity(o.price, target, band)),
-  );
-}
 
 function gateCandidate(state: EngineState, side: Side, target: number, opts: PlaceOpts = {}): GateFail | null {
   if (!state.config.armed) return { reason: "disarmed" };
@@ -827,22 +815,17 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     }
   }
 
-  if (state.lastFillPrice && sameRung(target, state.lastFillPrice, state.factor)) {
+  if (!opts.ignoreJustFilled && state.lastFillPrice && sameRung(target, state.lastFillPrice, state.factor)) {
     return { reason: `just-filled level ${target.toFixed(5)}` };
   }
   if (side === "sell" && soldRungRecently(state, target)) {
     return { reason: `already sold ${target.toFixed(5)} — next +1 only` };
   }
 
-  if (!opts.allowExtra) {
-    const sameSide = state.orders.filter((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === side).length;
-    if (sameSide >= 1) {
-      return { reason: `already have a ${side} (max 1 per side)` };
-    }
-    const working = state.orders.filter((o) => isMineOrder(o) && !isHoldOrder(o)).length;
-    if (!acc && working >= 2) {
-      return { reason: "max 2 working bot orders" };
-    }
+  // A hold is still the bot's order. allowExtra does not make a second one legal.
+  const sameSide = state.orders.filter((o) => isMineOrder(o) && o.side === side).length;
+  if (sameSide >= 1) {
+    return { reason: `already have a ${side} (max 1 per side)` };
   }
 
   if (isFlat(state) && side !== (state.config.market.prefer === "long" ? "buy" : "sell")) {
@@ -1171,36 +1154,12 @@ function rememberOpenHold(state: EngineState, order: GridOrder, reduceOnly?: boo
   return ticket;
 }
 
-function wentFartherThan(side: Side, orderPrice: number, extreme: number): boolean {
-  if (!(extreme > 0) || !(orderPrice > 0)) return false;
-  if (side === "buy") return extreme < orderPrice - 1e-12;
-  return extreme > orderPrice + 1e-12;
-}
-
 function emitCancel(state: EngineState, order: GridOrder, why: string) {
   if (order.id.startsWith("pending:")) return;
   const sent = state.cancelSentAt[order.id] ?? 0;
   if (sent && state.now - sent < 20_000) return;
   if (!state.cancelledIds.includes(order.id)) state.cancelledIds.push(order.id);
   emit(state, { type: "cancel", orderId: order.id, side: order.side, price: order.price, why });
-}
-
-function parkHold(state: EngineState, order: GridOrder, why: string) {
-  const ticket = rememberOpenHold(state, order);
-  ticket.parked = true;
-  state.orders = state.orders.filter((o) => o.id !== order.id);
-  state.holdIds = state.holdIds.filter((id) => id !== order.id);
-  emitCancel(state, order, why);
-  closeOrderRecord(state, order, "canceled");
-  const px = order.price.toFixed(state.config.market.priceDecimals);
-  pushLog(state, "clean", `park ${order.side.toUpperCase()} ${px} — ${why}; reopen after cool`);
-}
-
-function parkHolds(state: EngineState, why: string) {
-  for (const order of [...state.orders]) {
-    if (!isHoldOrder(order)) continue;
-    parkHold(state, order, why);
-  }
 }
 
 function chaseParked(state: EngineState) {
@@ -1217,137 +1176,6 @@ function chaseParked(state: EngineState) {
   }
 }
 
-function holdPricePassed(state: EngineState, impulse: "buy" | "sell"): boolean {
-  return state.openHolds.some((t) => {
-    if (t.parked) return false;
-    if (impulse === "sell" && t.side === "buy") return state.mark < t.price;
-    if (impulse === "buy" && t.side === "sell") return state.mark > t.price;
-    return false;
-  });
-}
-
-function absorbCloseHold(
-  state: EngineState,
-  side: Side,
-  extreme: number,
-): { price: number; qty: number } | null {
-  const prox = proximityPct(state.spacingPct, state.config.market);
-  const m = state.config.market;
-  const hits: { price: number; qty: number }[] = [];
-  state.openHolds = state.openHolds.filter((ticket) => {
-    if (!ticket.parked || ticket.side !== side || !inProximity(extreme, ticket.price, prox)) return true;
-    hits.push({ price: ticket.price, qty: ticket.qty });
-    return false;
-  });
-  for (const order of [...state.orders]) {
-    if (!isHoldOrder(order) || order.impulseProbe || order.side !== side || !inProximity(extreme, order.price, prox)) continue;
-    hits.push({ price: order.price, qty: order.qty });
-    emitCancel(state, order, "reached inside spacing of old bunch");
-    closeOrderRecord(state, order, "canceled");
-    state.orders = state.orders.filter((o) => o.id !== order.id);
-    forgetOpenHold(state, order);
-  }
-  if (hits.length === 0) return null;
-  let best = hits[0]!;
-  let bestDist = Math.abs(best.price - extreme);
-  let qty = 0;
-  for (const hit of hits) {
-    qty = Math.max(qty, hit.qty);
-    const dist = Math.abs(hit.price - extreme);
-    if (dist < bestDist) {
-      best = hit;
-      bestDist = dist;
-    }
-  }
-  pushLog(
-    state,
-    "impulse",
-    `reached ${extreme.toFixed(m.priceDecimals)} inside spacing of ${side.toUpperCase()} ${best.price.toFixed(m.priceDecimals)} — one order at the old price, reached size`,
-  );
-  return { price: best.price, qty };
-}
-
-function resolveParkedHolds(
-  state: EngineState,
-  extreme: number,
-  allowReplace: boolean,
-): { replaced: Set<Side>; restored: Set<Side>; floorQty: Partial<Record<Side, number>> } {
-  const replaced = new Set<Side>();
-  const restored = new Set<Side>();
-  const floorQty: Partial<Record<Side, number>> = {};
-  const m = state.config.market;
-  const next: OpenHold[] = [];
-  const addFloor = (side: Side, qty: number) => {
-    floorQty[side] = (floorQty[side] ?? 0) + qty;
-  };
-  const parked = state.openHolds.filter((t) => t.parked);
-  const restore = new Set<OpenHold>();
-  for (const side of ["buy", "sell"] as const) {
-    if (side === "buy" && upLegOpen(state)) continue;
-    const group = parked.filter((t) => t.side === side);
-    if (group.length === 0) continue;
-    restore.add(group.reduce((a, b) => (Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b)));
-  }
-  for (const ticket of state.openHolds) {
-    if (!ticket.parked) {
-      next.push(ticket);
-      continue;
-    }
-    const px = ticket.price.toFixed(m.priceDecimals);
-    if (allowReplace && wentFartherThan(ticket.side, ticket.price, extreme)) {
-      replaced.add(ticket.side);
-      addFloor(ticket.side, ticket.qty);
-      pushLog(
-        state,
-        "impulse",
-        `bunch ${ticket.side.toUpperCase()} ${px} price went farther (${extreme.toFixed(m.priceDecimals)}) — reopen accumulated size`,
-      );
-      continue;
-    }
-    if (!restore.has(ticket)) {
-      if (ticket.side === "buy" && upLegOpen(state)) {
-        const nearest = parked
-          .filter((t) => t.side === "buy")
-          .reduce((a, b) => (Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b));
-        if (ticket === nearest) {
-          next.push(ticket);
-          continue;
-        }
-      }
-      pushLog(state, "impulse", `bunch ${ticket.side.toUpperCase()} ${px} dropped — not the live order`);
-      continue;
-    }
-    ticket.parked = false;
-    ticket.triedAt = state.now;
-    restored.add(ticket.side);
-    next.push(ticket);
-    placeLimit(state, ticket.side, ticket.price, "restore bunch — price did not reach", {
-      qty: ticket.qty,
-      reduceOnly: ticket.reduceOnly,
-      allowExtra: true,
-      allowImpulse: true,
-      holdUntilFill: true,
-    });
-    pushLog(state, "impulse", `bunch ${ticket.side.toUpperCase()} ${px} price did not reach — placed back`);
-  }
-  state.openHolds = next;
-  for (const order of [...state.orders]) {
-    if (!isHoldOrder(order) || !allowReplace || !wentFartherThan(order.side, order.price, extreme)) continue;
-    replaced.add(order.side);
-    addFloor(order.side, order.qty);
-    const px = order.price.toFixed(m.priceDecimals);
-    pushLog(
-      state,
-      "impulse",
-      `bunch ${order.side.toUpperCase()} ${px} price went farther (${extreme.toFixed(m.priceDecimals)}) — reopen accumulated size`,
-    );
-    emitCancel(state, order, "price went farther than bunch");
-    state.orders = state.orders.filter((o) => o.id !== order.id);
-    forgetOpenHold(state, order);
-  }
-  return { replaced, restored, floorQty };
-}
-
 function forgetOpenHold(state: EngineState, order: GridOrder) {
   state.openHolds = state.openHolds.filter(
     (t) => !(t.side === order.side && sameRung(t.price, order.price, state.factor)),
@@ -1360,7 +1188,7 @@ function upLegOpen(state: EngineState): boolean {
   if (state.impulse === "buy") return true;
   if (state.campaignSide !== "buy" || !(state.campaignExtreme != null && state.campaignExtreme > 0)) return false;
   const retrace = ((state.campaignExtreme - state.mark) / state.campaignExtreme) * 100;
-  return retrace + 1e-9 < state.config.market.impulseCoolPct;
+  return retrace + 1e-9 < state.spacingPct;
 }
 
 /** A new bid more than one rung under the mark is the ladder, not the live −1. */
@@ -1397,19 +1225,8 @@ function keepOnePerSide(state: EngineState) {
       return b.placedAt - a.placedAt;
     });
     const best = ranked[0]!;
-    // After a real cool, one older non-probe hold may stay. Neighbors on the ladder may not.
-    const bunch =
-      state.impulse === "none" && !upLegOpen(state)
-        ? ranked.find(
-            (o) =>
-              o.id !== best.id &&
-              isHoldOrder(o) &&
-              !o.impulseProbe &&
-              stepsAway(o.price, best.price, state.factor) >= 1.5,
-          )
-        : undefined;
     for (const order of mine) {
-      if (order.id !== best.id && order.id !== bunch?.id) drop.push(order);
+      if (order.id !== best.id) drop.push(order);
     }
   }
   if (drop.length === 0) return;
@@ -1489,7 +1306,7 @@ function cancelAll(state: EngineState, reason: string) {
 
 function dropOrder(state: EngineState, order: GridOrder, why: string) {
   if (!isMineOrder(order)) return;
-  const releaseHold = /disarm|flatten|proximity|left the mark|keep 2/i.test(why);
+  const releaseHold = /disarm|flatten|proximity|left the mark|keep 2|slide/i.test(why);
   if (isHoldOrder(order) && !releaseHold) {
     pushLog(state, "info", `hold ${order.side.toUpperCase()} ${order.price.toFixed(state.config.market.priceDecimals)} — leave until fill (${why})`);
     return;
@@ -1622,13 +1439,24 @@ function cleanInvalid(state: EngineState) {
     const allowed = accumulateTargets(state);
     const keep: GridOrder[] = [];
     for (const order of state.orders) {
-      if (!isMineOrder(order) || isHoldOrder(order)) {
+      if (!isMineOrder(order)) {
         keep.push(order);
         continue;
       }
-      const ok = allowed.some((t) => t.side === order.side && sameRung(t.price, order.price, state.factor));
-      if (ok) keep.push(order);
-      else dropOrder(state, order, `not in allowed set (${allowed.map((t) => `${t.side[0]}${t.price.toFixed(state.config.market.priceDecimals)}`).join(" ") || "none"})`);
+      const onTarget = allowed.some((t) => t.side === order.side && sameRung(t.price, order.price, state.factor));
+      const offMarkPct = state.mark > 0 ? (Math.abs(order.price - state.mark) / state.mark) * 100 : Infinity;
+      const onMark = offMarkPct <= state.spacingPct;
+      if (onTarget || (isHoldOrder(order) && onMark)) {
+        keep.push(order);
+        continue;
+      }
+      dropOrder(
+        state,
+        order,
+        isHoldOrder(order)
+          ? "left the mark"
+          : `not in allowed set (${allowed.map((t) => `${t.side[0]}${t.price.toFixed(state.config.market.priceDecimals)}`).join(" ") || "none"})`,
+      );
     }
     state.orders = keep;
     cleanCrowded(state);
@@ -1704,6 +1532,8 @@ export function maintainPair(state: EngineState, why: string) {
     const levels = validLevels(state);
     if (state.impulse === "buy") return;
     if (state.impulse !== "none") return;
+    // The resting cool bunch is the book. Do not lay a ±1 under it.
+    if (state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe)) return;
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
     const needBuy =
       underBuyCap(state) &&
@@ -1796,6 +1626,76 @@ function rememberCampaign(state: EngineState, side: "buy" | "sell", freshOrigin:
   return same;
 }
 
+function seedStall(state: EngineState) {
+  state.stallSince = state.now;
+  state.stallHigh = state.mark;
+  state.stallLow = state.mark;
+}
+
+function resetStall(state: EngineState) {
+  state.stallSince = null;
+  state.stallHigh = null;
+  state.stallLow = null;
+}
+
+function retraceOf(state: EngineState, impulse: "buy" | "sell"): number {
+  const ext = state.impulseExtreme ?? state.mark;
+  if (!(ext > 0) || !(state.mark > 0)) return 0;
+  return impulse === "buy" ? ((ext - state.mark) / ext) * 100 : ((state.mark - ext) / ext) * 100;
+}
+
+/** A print counts as a new extreme only past a quarter of one level. */
+function acceptExtreme(state: EngineState): boolean {
+  const noise = (state.spacingPct * 0.25) / 100;
+  const ext = state.impulseExtreme;
+  if (state.impulse === "buy") {
+    const pushed = ext != null && ext > 0 && state.mark > ext * (1 + noise);
+    if (!(ext != null && ext > 0) || pushed) {
+      state.impulseExtreme = state.mark;
+      state.campaignExtreme = state.mark;
+    }
+    return pushed;
+  }
+  if (state.impulse === "sell") {
+    const pushed = ext != null && ext > 0 && state.mark < ext * (1 - noise);
+    if (!(ext != null && ext > 0) || pushed) {
+      state.impulseExtreme = state.mark;
+      state.campaignExtreme = state.mark;
+    }
+    return pushed;
+  }
+  return false;
+}
+
+/** True when the one-level box has sat still for this book's stall. A poke inside the noise does not restart it. */
+function noteStall(state: EngineState): boolean {
+  const spacing = state.spacingPct;
+  const noise = spacing * 0.25;
+  if (
+    state.stallSince == null ||
+    !(state.stallHigh != null && state.stallHigh > 0) ||
+    !(state.stallLow != null && state.stallLow > 0)
+  ) {
+    seedStall(state);
+    return false;
+  }
+  const hi = Math.max(state.stallHigh, state.mark);
+  const lo = Math.min(state.stallLow, state.mark);
+  const span = lo > 0 ? ((hi - lo) / lo) * 100 : 0;
+  if (span <= spacing + 1e-9) {
+    state.stallHigh = hi;
+    state.stallLow = lo;
+  } else if (span > spacing + noise) {
+    seedStall(state);
+    return false;
+  }
+  const spanNow =
+    state.stallLow != null && state.stallLow > 0 && state.stallHigh != null
+      ? ((state.stallHigh - state.stallLow) / state.stallLow) * 100
+      : 0;
+  return state.now - state.stallSince >= state.config.market.coolStallMs && spanNow <= spacing + 1e-9;
+}
+
 function updateImpulse(state: EngineState, input: StepInput) {
   if (input.minuteCandle) state.minuteCandle = input.minuteCandle;
   if (!(state.mark > 0)) return;
@@ -1817,7 +1717,7 @@ function updateImpulse(state: EngineState, input: StepInput) {
     anchor: measuredFrom,
     extreme: state.impulseExtreme,
     trigger: state.config.market.impulseTriggerPct,
-    cool: state.config.market.impulseCoolPct,
+    cool: Number.POSITIVE_INFINITY,
   });
   let resolved = resolvedRaw;
   if (
@@ -1838,9 +1738,24 @@ function updateImpulse(state: EngineState, input: StepInput) {
       };
     }
   }
-  if (state.campaignBunched && resolved.impulse !== "none" && resolved.impulse === state.campaignSide) {
-    const extending = state.impulse === state.campaignSide || holdPricePassed(state, resolved.impulse);
-    if (!extending) resolved = { impulse: "none", deltaPct: resolved.deltaPct, retracePct: resolved.retracePct };
+  let coolWhy: "giveback" | "stall" | null = null;
+  if (
+    (resolved.impulse === "buy" || resolved.impulse === "sell") &&
+    resolved.impulse === state.impulse
+  ) {
+    const pushed = acceptExtreme(state);
+    const retrace = retraceOf(state, resolved.impulse);
+    const ext = state.impulseExtreme ?? state.mark;
+    const tickPct = ext > 0 ? (10 ** -state.config.market.priceDecimals) / ext * 100 : 0;
+    const gaveLevel = retrace + tickPct + 1e-9 >= state.spacingPct;
+    if (pushed) seedStall(state);
+    else if (gaveLevel) {
+      coolWhy = "giveback";
+      resolved = { impulse: "none", deltaPct: resolved.deltaPct, retracePct: retrace };
+    } else if (impulseMovePct(state) + 1e-9 >= state.config.market.impulseTriggerPct && noteStall(state)) {
+      coolWhy = "stall";
+      resolved = { impulse: "none", deltaPct: resolved.deltaPct, retracePct: retrace };
+    }
   }
   if (resolved.impulse !== state.impulse) {
     if (resolved.impulse === "none") {
@@ -1848,24 +1763,17 @@ function updateImpulse(state: EngineState, input: StepInput) {
       if (state.impulse === "buy" || state.impulse === "sell") state.lastLegSide = state.impulse;
       noteImpulsePct(state, true);
       const finished = state.impulse === "sell" ? "DOWN" : state.impulse === "buy" ? "UP" : "FLAT";
-      const trig = state.config.market.impulseTriggerPct;
-      const opposite = state.impulse === "sell" ? "buy" : state.impulse === "buy" ? "sell" : null;
+      const how =
+        coolWhy === "stall"
+          ? `stall inside one level (${(state.config.market.coolStallMs / 60_000).toFixed(0)}m book)`
+          : `giveback ${resolved.retracePct.toFixed(3)}% — one level is ${state.spacingPct}%`;
       state.impulseJustCooled = true;
       state.impulseCooledFrom = state.impulse;
       state.impulseAnchor = state.mark;
       state.impulseTurn = state.impulseExtreme;
-      state.impulseArmNext = opposite && resolved.retracePct >= trig ? opposite : null;
-      const next =
-        state.impulseArmNext === "buy"
-          ? ` — reversal ${resolved.retracePct.toFixed(2)}% starts UP after this cool, no second bunch`
-          : state.impulseArmNext === "sell"
-            ? ` — reversal ${resolved.retracePct.toFixed(2)}% starts DOWN after this cool, no second bunch`
-            : ` — correction under ${trig}%, back to idle ±1`;
-      pushLog(
-        state,
-        "impulse",
-        `${finished} impulse cool retrace ${resolved.retracePct.toFixed(3)}% — one bunch for this leg only${next}`,
-      );
+      state.impulseArmNext = null;
+      resetStall(state);
+      pushLog(state, "impulse", `${finished} impulse cool — ${how} — one bunch at the mark, no flip`);
     } else {
       const dir = resolved.impulse === "sell" ? "DOWN" : "UP";
       const continued = rememberCampaign(state, resolved.impulse, measuredFrom, state.mark);
@@ -1873,24 +1781,16 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseExtreme = state.mark;
       state.impulseArmNext = null;
       state.impulseTurn = null;
-      if (state.config.armed) {
-        cancelBotLeftovers(state, `impulse ${resolved.impulse} start`);
-        parkHolds(state, `impulse ${resolved.impulse} start`);
-      }
+      seedStall(state);
       const startPx = (state.campaignOrigin ?? measuredFrom).toFixed(state.config.market.priceDecimals);
       pushLog(
         state,
         "impulse",
         continued
-          ? `${dir} impulse continue — bunch still from first start ${startPx}, parked bunches reopen after cool (Δ ${resolved.deltaPct.toFixed(3)}%)`
-          : `${dir} impulse start — one direction, no bunch until a ${state.config.market.impulseCoolPct}% correction (Δ ${resolved.deltaPct.toFixed(3)}%)`,
+          ? `${dir} impulse continue from ${startPx} — no order until a full level back or a stall (Δ ${resolved.deltaPct.toFixed(3)}%)`
+          : `${dir} impulse start — following, bunch waits for one level back or a stall (Δ ${resolved.deltaPct.toFixed(3)}%)`,
       );
     }
-  } else if (state.mark > 0 && (state.impulse === "buy" || state.impulse === "sell")) {
-    if (state.impulseExtreme == null) state.impulseExtreme = state.mark;
-    state.impulseExtreme =
-      state.impulse === "buy" ? Math.max(state.impulseExtreme, state.mark) : Math.min(state.impulseExtreme, state.mark);
-    state.campaignExtreme = state.impulseExtreme;
   }
   state.impulse = resolved.impulse;
   state.impulseDeltaPct = resolved.deltaPct;
@@ -2115,90 +2015,6 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
   );
 }
 
-function placeImpulseUpSell(state: EngineState, buyPx: number, pct: number) {
-  if (!(state.position.size > 1e-12)) return;
-  const m = state.config.market;
-  const sellPx = upLevel(buyPx, tpFactorOf(m, state.factor), m.priceDecimals);
-  if (orderWithinBand(state, "sell", sellPx)) return;
-  let sellQty = baseQty(sellPx, state.config.orderNotional, m.sizeDecimals);
-  sellQty = liftQtyToMins(state, sellQty, sellPx);
-  sellQty = roundQty(Math.min(sellQty, state.position.size), m.sizeDecimals);
-  if (!(sellQty > 0)) return;
-  if (
-    !placeLimit(state, "sell", sellPx, "impulse-up reduce-only above buy", {
-      qty: sellQty,
-      reduceOnly: true,
-      allowExtra: true,
-      allowImpulse: true,
-      holdUntilFill: true,
-      impulseProbe: true,
-    })
-  ) {
-    return;
-  }
-  pushLog(
-    state,
-    "impulse",
-    `impulse-up SELL ${sellPx.toFixed(m.priceDecimals)} reduce-only above the buy ${buyPx.toFixed(m.priceDecimals)} (Δ ${pct.toFixed(3)}%)`,
-  );
-}
-
-function maybePlaceImpulseUpBuy(state: EngineState) {
-  if (!state.config.armed || state.impulse !== "buy" || !isAccumulate(state)) return;
-  if (state.accountSource === "none") return;
-  if (state.upProbe) {
-    const resting = state.orders.some((o) => o.side === "buy" && o.impulseProbe);
-    const filled = impulseUpBuyFilled(state);
-    if (resting || filled) return;
-    state.upProbe = false;
-  }
-  if (state.position.size < -1e-9) {
-    state.upProbe = true;
-    return;
-  }
-  const pct = impulseMovePct(state);
-  const m = state.config.market;
-  const price = roundPrice(state.mark, m.priceDecimals);
-  const crowdedBuy = orderWithinBand(state, "buy", price);
-  if (crowdedBuy) {
-    state.upProbe = true;
-    pushLog(
-      state,
-      "impulse",
-      `impulse-up buy skipped — ${crowdedBuy.price.toFixed(m.priceDecimals)} already within ${crowdBandPct(state).toFixed(2)}% (Δ ${pct.toFixed(3)}%)`,
-    );
-    return;
-  }
-  if (!underBuyCap(state)) {
-    state.upProbe = true;
-    pushLog(state, "impulse", `impulse-up buy skipped — buy cap (Δ ${pct.toFixed(3)}%)`);
-    placeImpulseUpSell(state, price, pct);
-    return;
-  }
-  let qty = baseQty(price, state.config.orderNotional, m.sizeDecimals);
-  qty = liftQtyToMins(state, qty, price);
-  const placed = placeLimit(state, "buy", price, "impulse-up 1× ticket", {
-    qty,
-    allowExtra: true,
-    allowImpulse: true,
-    holdUntilFill: true,
-    impulseProbe: true,
-  });
-  if (!placed) {
-    placeImpulseUpSell(state, price, pct);
-    return;
-  }
-  state.upProbe = true;
-  const buy = [...state.orders].reverse().find((o) => o.side === "buy" && sameRung(o.price, price, state.factor));
-  const buyQty = buy?.qty ?? qty;
-  pushLog(
-    state,
-    "impulse",
-    `impulse-up BUY ${price.toFixed(m.priceDecimals)} × ${buyQty.toFixed(m.sizeDecimals)} — one ticket on the rip (Δ ${pct.toFixed(3)}%)`,
-  );
-  placeImpulseUpSell(state, price, pct);
-}
-
 function maybePlaceCapRelief(state: EngineState) {
   if (!state.config.armed || !isAccumulate(state) || state.impulse !== "sell") return;
   if (state.position.size <= 0) return;
@@ -2274,15 +2090,6 @@ function armOppositeAfterCool(state: EngineState) {
   );
 }
 
-function impulseUpBuyFilled(state: EngineState): boolean {
-  for (let i = state.orderLog.length - 1; i >= 0; i--) {
-    const row = state.orderLog[i]!;
-    if (row.side !== "buy" || !row.why.includes("impulse-up")) continue;
-    return row.status === "filled";
-  }
-  return false;
-}
-
 function noteCoolAnchor(state: EngineState) {
   const px = roundPrice(state.mark, state.config.market.priceDecimals);
   if (!(px > 0)) return;
@@ -2290,11 +2097,40 @@ function noteCoolAnchor(state: EngineState) {
   state.lastFillAt = state.now;
 }
 
+function restOffCross(state: EngineState, side: Side): number {
+  const dec = state.config.market.priceDecimals;
+  const tick = 10 ** -dec;
+  const raw = side === "sell" ? state.mark + tick : Math.max(tick, state.mark - tick);
+  return roundPrice(raw, dec);
+}
+
+function bunchOrder(state: EngineState): GridOrder | undefined {
+  return state.orders.find((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe);
+}
+
+function dropBunch(state: EngineState, order: GridOrder) {
+  dropOrder(state, order, "cool slide");
+  state.orders = state.orders.filter((o) => o.id !== order.id);
+}
+
+/** The cool owns the book. Every other bot order goes. Manuals stay. */
+function dropOtherBotOrders(state: EngineState, keep?: GridOrder) {
+  for (const order of [...state.orders]) {
+    if (!isMineOrder(order)) continue;
+    if (keep && order.id === keep.id) continue;
+    dropBunch(state, order);
+  }
+  state.openHolds = state.openHolds.filter(
+    (t) => keep != null && t.side === keep.side && sameRung(t.price, keep.price, state.factor),
+  );
+}
+
 function impulseCoolCatch(state: EngineState): void {
   if (!state.impulseJustCooled) return;
   state.impulseJustCooled = false;
   const cooledFrom = state.impulseCooledFrom;
   state.impulseCooledFrom = null;
+  resetStall(state);
   const recuperate = pullRelief(state);
   const origin = state.campaignOrigin ?? state.impulseOrigin ?? fillAnchor(state);
   const extreme = state.impulseExtreme ?? state.campaignExtreme ?? state.mark;
@@ -2306,195 +2142,87 @@ function impulseCoolCatch(state: EngineState): void {
     state.campaignBunched = true;
     return;
   }
-  if (!origin || state.mark <= 0 || !state.config.armed) {
-    return;
-  }
+  if (!state.config.armed || !(state.mark > 0)) return;
   const acc = isAccumulate(state);
-  if (acc) ratchetHighest(state, extreme, "cool new high");
+  if (acc && extreme > 0) ratchetHighest(state, extreme, "cool new high");
   const m = state.config.market;
-  const distPct = (Math.abs(extreme - origin) / origin) * 100;
-  const rawSteps = stepsAway(origin, extreme, state.factor);
-  const nextDown = downLevel(origin, state.factor, m.priceDecimals);
-  const nextUp = upLevel(origin, state.factor, m.priceDecimals);
-  const far =
-    extreme <= nextDown + 1e-12 ||
-    extreme >= nextUp - 1e-12 ||
-    distPct + 1e-9 >= m.impulseTriggerPct;
-  cancelBotLeftovers(state, "impulse cool leftovers");
-  const tag = "cool";
-  if (!far) {
-    resolveParkedHolds(state, extreme, false);
+  const side: Side =
+    cooledFrom === "sell" ? "buy" : cooledFrom === "buy" ? "sell" : state.mark > (origin ?? state.mark) ? "sell" : "buy";
+  const price = restOffCross(state, side);
+  const existing = bunchOrder(state);
+  const staying = !!(existing && existing.side === side && sameRung(existing.price, price, state.factor));
+  if (staying) {
+    dropOtherBotOrders(state, existing);
+    state.campaignBunched = true;
     pushLog(
       state,
       "impulse",
-      `impulse ${tag} near ${rawSteps.toFixed(2)} step Δ ${distPct.toFixed(2)}% from ${origin.toFixed(m.priceDecimals)} — leftovers cleared, ±1 around last fill`,
+      `cool bunch stays ${side.toUpperCase()} ${existing.price.toFixed(m.priceDecimals)} — same level`,
     );
-        return;
+    return;
   }
-  const mid = roundPrice(state.mark, m.priceDecimals);
-  const side: Side = cooledFrom === "sell" ? "buy" : cooledFrom === "buy" ? "sell" : state.mark > origin ? "sell" : "buy";
-  const close = absorbCloseHold(state, side, extreme);
-  const settled = resolveParkedHolds(state, extreme, true);
-  const keptUnreached = !close && settled.restored.has(side) && !settled.replaced.has(side);
-  const bunchAt = close
-    ? roundPrice(close.price, m.priceDecimals)
-    : keptUnreached
-      ? roundPrice(extreme, m.priceDecimals)
-      : mid;
   if (isFlat(state) && side !== (m.prefer === "long" ? "buy" : "sell")) {
     noteCoolAnchor(state);
-    pushLog(state, "impulse", `impulse ${tag} far but flat — skip ${side} bunch (prefer ${m.prefer}), continue ±1`);
-        return;
+    pushLog(state, "impulse", `cool skip ${side} — flat, prefer ${m.prefer}`);
+    return;
   }
   if (acc && side === "buy" && !underBuyCap(state)) {
     noteCoolAnchor(state);
-    pushLog(state, "impulse", `impulse ${tag} far buy skipped — buy cap, continue ±1`);
-        return;
+    pushLog(state, "impulse", "cool buy skipped — buy cap");
+    return;
   }
   if (acc && side === "sell" && (isFlat(state) || state.position.size <= 0)) {
     noteCoolAnchor(state);
-    pushLog(state, "impulse", `impulse ${tag} far sell skipped — no shorts, continue ±1`);
-        return;
+    pushLog(state, "impulse", "cool sell skipped — no shorts");
+    return;
   }
-  const nLevels = Math.max(1, Math.min(BUNCH_CAP_LEVELS, Math.round(rawSteps) || 1));
-  const oneUsd = acc && side === "sell" ? sellTicketUsd(state, state.mark) : state.config.orderNotional;
-  const one = baseQty(state.mark, oneUsd, m.sizeDecimals);
-  if (one <= 0) {
+  const usd = acc && side === "sell" ? sellTicketUsd(state, price) : state.config.orderNotional;
+  const keptQty =
+    existing && existing.side === side && meetsExchangeMins(state, existing.qty, price) ? existing.qty : 0;
+  let qty = keptQty > 0 ? keptQty : baseQty(price, usd, m.sizeDecimals);
+  qty = liftQtyToMins(state, qty, price);
+  const reducing =
+    (state.position.size > 0 && side === "sell") ||
+    (state.position.size < 0 && side === "buy") ||
+    (acc && side === "sell");
+  if (reducing) qty = roundQty(Math.min(qty, Math.abs(state.position.size)), m.sizeDecimals);
+  else qty = roundQty(qty, m.sizeDecimals);
+  if (!(qty > 0) || !meetsExchangeMins(state, qty, price)) {
     noteCoolAnchor(state);
-        return;
+    pushLog(state, "impulse", "cool bunch skipped — below min, anchor follows the mark");
+    return;
   }
-  const reducing = (state.position.size < 0 && side === "buy") || (state.position.size > 0 && side === "sell");
-  let qty = roundQty(one * nLevels, m.sizeDecimals);
-  let reduceOnly = false;
-  if (reducing || (acc && side === "sell")) {
-    const pos = Math.abs(state.position.size);
-    const wantLeave = roundQty(one * BUNCH_LEAVE_LEVELS, m.sizeDecimals);
-    const leaveQty = roundQty(Math.min(wantLeave, Math.max(one, pos - one)), m.sizeDecimals);
-    const available = roundQty(pos - leaveQty, m.sizeDecimals);
-    if (available + 1e-12 < one) {
-      noteCoolAnchor(state);
-      pushLog(
-        state,
-        "impulse",
-        `impulse ${tag} not enough size to bunch and keep 1 lvl (${pos.toFixed(m.sizeDecimals)}) — continue as is`,
-      );
-            return;
-    }
-    qty = roundQty(Math.min(qty, available), m.sizeDecimals);
-    reduceOnly = true;
-  } else {
-    let remaining = remainingCapacity(state);
-    if (acc && side === "buy") {
-      remaining = Math.min(remaining, Math.max(0, buyCapUsd(state) - buyUsedUsd(state)));
-    }
-    const remainingQty = baseQty(state.mark, remaining, m.sizeDecimals);
-    const wantLeave = roundQty(one * BUNCH_LEAVE_LEVELS, m.sizeDecimals);
-    const leaveQty = roundQty(Math.min(wantLeave, Math.max(0, remainingQty - one)), m.sizeDecimals);
-    const available = roundQty(remainingQty - leaveQty, m.sizeDecimals);
-    if (available + 1e-12 < one) {
-      noteCoolAnchor(state);
-      pushLog(state, "impulse", `impulse ${tag} not enough room for 1 lvl bunch — continue as is`);
-            return;
-    }
-    qty = roundQty(Math.min(qty, available), m.sizeDecimals);
-  }
-  const floor = Math.max(settled.floorQty[side] ?? 0, close?.qty ?? 0);
-  if (floor > qty) qty = roundQty(floor, m.sizeDecimals);
-  if (qty <= 0) {
-    noteCoolAnchor(state);
-    pushLog(state, "impulse", "impulse bunch skipped — no size, continue as is");
-        return;
-  }
-  qty = liftQtyToMins(state, qty, state.mark);
-  if (reduceOnly && qty > Math.abs(state.position.size) - one + 1e-12) {
-    noteCoolAnchor(state);
-    pushLog(state, "impulse", "impulse bunch not enough to reduce after min clip — continue as is");
-        return;
-  }
-  if (!meetsExchangeMins(state, qty, state.mark)) {
-    noteCoolAnchor(state);
-    pushLog(state, "impulse", "impulse bunch skip — qty below Lighter min, continue as is");
-        return;
-  }
-  const why = close
-    ? `impulse-${tag} bunch ${nLevels} lvl @ old ${bunchAt.toFixed(m.priceDecimals)} (reached inside spacing)`
-    : keptUnreached
-      ? `impulse-${tag} bunch ${nLevels} lvl @ reached ${bunchAt.toFixed(m.priceDecimals)}`
-      : `impulse-${tag} bunch ${nLevels} lvl @ mid`;
+  dropOtherBotOrders(state);
   if (
-    !placeLimit(state, side, bunchAt, why, {
+    !placeLimit(state, side, price, "impulse-cool bunch @ mark", {
       qty,
-      reduceOnly,
+      reduceOnly: reducing,
       allowExtra: true,
       allowImpulse: true,
       holdUntilFill: true,
+      ignoreJustFilled: true,
     })
   ) {
-    pushLog(state, "impulse", `impulse ${tag} bunch not placed — continue as is`);
     noteCoolAnchor(state);
-        return;
+    pushLog(state, "impulse", "cool bunch not placed — anchor follows the mark");
+    return;
   }
-  state.lastFillPrice = bunchAt;
+  state.lastFillPrice = price;
   state.lastFillSide = side;
   state.lastFillAt = state.now;
   state.campaignBunched = true;
-  if (acc) ratchetHighest(state, bunchAt, `${tag} bunch placed`);
+  if (acc) ratchetHighest(state, price, "cool bunch placed");
   pushLog(
     state,
     "place",
-    close
-      ? `impulse ${tag} LIMIT ${side.toUpperCase()} ${bunchAt.toFixed(m.priceDecimals)} × ${qty.toFixed(m.sizeDecimals)} @ old price · reached inside spacing · ${origin.toFixed(m.priceDecimals)}→${extreme.toFixed(m.priceDecimals)}`
-      : keptUnreached
-      ? `impulse ${tag} LIMIT ${side.toUpperCase()} ${bunchAt.toFixed(m.priceDecimals)} × ${qty.toFixed(m.sizeDecimals)} @ reached · old order put back · ${origin.toFixed(m.priceDecimals)}→${extreme.toFixed(m.priceDecimals)}`
-      : `impulse ${tag} LIMIT ${side.toUpperCase()} ${bunchAt.toFixed(m.priceDecimals)} × ${qty.toFixed(m.sizeDecimals)} @ mid · ${nLevels} step impulse ${origin.toFixed(m.priceDecimals)}→${extreme.toFixed(m.priceDecimals)} · hold until fill`,
-    { side, price: bunchAt, qty, exec: "limit", n: nLevels, distPct, steps: rawSteps, origin, extreme, hold: true },
+    `impulse cool LIMIT ${side.toUpperCase()} ${price.toFixed(m.priceDecimals)} × ${qty.toFixed(m.sizeDecimals)} @ cool mark`,
+    { side, price, qty, hold: true },
   );
-  if (side === "buy" && state.position.size > 0) {
-    const tp = upLevel(mid, tpFactorOf(m, state.factor), m.priceDecimals);
-    const sellUsd = acc ? sellTicketUsd(state, tp) : state.config.orderNotional;
-    let sellQty = baseQty(tp, sellUsd, m.sizeDecimals);
-    sellQty = roundQty(Math.min(sellQty, Math.abs(state.position.size)), m.sizeDecimals);
-    if (sellQty > 0 && meetsExchangeMins(state, sellQty, tp)) {
-      placeLimit(state, "sell", tp, "sell upper after impulse buy", {
-        qty: sellQty,
-        reduceOnly: true,
-        allowExtra: true,
-        allowImpulse: true,
-      });
-    }
-  }
-  }
+}
 
 function runArmedCycle(state: EngineState) {
   if (state.impulse === "none" && !state.impulseJustCooled) {
-    const parked = state.openHolds.filter((t) => t.parked);
-    const keepTicket = new Set<OpenHold>();
-    for (const side of ["buy", "sell"] as const) {
-      const group = parked.filter((t) => t.side === side);
-      if (group.length === 0) continue;
-      const nearest = group.reduce((a, b) =>
-        Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b,
-      );
-      keepTicket.add(nearest);
-    }
-    if (parked.some((t) => !keepTicket.has(t))) {
-      state.openHolds = state.openHolds.filter((t) => !t.parked || keepTicket.has(t));
-    }
-    for (const ticket of state.openHolds) {
-      if (!ticket.parked) continue;
-      if (ticket.side === "buy" && upLegOpen(state)) continue;
-      ticket.parked = false;
-      ticket.triedAt = state.now;
-      const resting = state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor));
-      if (resting || hasNear(state, ticket.price, ticket.side)) continue;
-      placeLimit(state, ticket.side, ticket.price, "restore bunch — impulse ended", {
-        qty: ticket.qty,
-        reduceOnly: ticket.reduceOnly,
-        allowExtra: true,
-        allowImpulse: true,
-        holdUntilFill: true,
-      });
-    }
+    state.openHolds = state.openHolds.filter((t) => !t.parked);
   }
   applyUnderweightMark(state);
   const currentBias = bias(state);
@@ -2507,7 +2235,7 @@ function runArmedCycle(state: EngineState) {
     impulseCoolCatch(state);
     state.orderLeg = false;
   } else if (state.impulse !== "none") {
-    // up impulse: one buy + reduce-only above it. down impulse: cap-relief sell only.
+    // Direction only. The cool places or slides the one bunch.
   } else if (isAccumulate(state) && anchor) {
     cleanInvalid(state);
   } else if (anchor && currentBias === "short" && adverseAgainstShort(anchor, state.mark, state.factor, steps)) {
@@ -2521,7 +2249,7 @@ function runArmedCycle(state: EngineState) {
   }
 
   if (state.impulse === "sell") maybePlaceCapRelief(state);
-  if (state.impulse === "buy") maybePlaceImpulseUpBuy(state);
+  // Impulse does not place. The cool places or slides the one bunch.
 
   if (!catching) {
     if (state.accountSource !== "live") {

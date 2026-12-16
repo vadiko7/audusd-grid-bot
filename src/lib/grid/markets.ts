@@ -29,9 +29,11 @@ export type MarketProfile = {
   regimeHigh: number;
   regimeExtreme: number;
   impulseTriggerPct: number;
-  /** End the leg on a retrace from the extreme. Most books: 70% of one rung. NATGAS is 0.25%. */
+  /** Kept for the desk. The engine cools on one full spacing of giveback, or on coolStallMs inside that spacing. */
   impulseCoolPct: number;
   impulseWindowMs: number;
+  /** Slowdown cool. Stocks and slow books 30m, XAU 4m, ETH and BTC 90s. */
+  coolStallMs: number;
   proximityMult: number;
   proximityMinPct: number;
   proximityMaxPct: number;
@@ -83,6 +85,7 @@ export const AUDUSD: MarketProfile = {
   impulseTriggerPct: 0.28,
   impulseCoolPct: 0.07,
   impulseWindowMs: 50_000,
+  coolStallMs: 30 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 0.125,
   proximityMaxPct: 0.125,
@@ -119,6 +122,7 @@ export const NATGAS: MarketProfile = {
   impulseTriggerPct: 0.45,
   impulseCoolPct: 0.25,
   impulseWindowMs: 50_000,
+  coolStallMs: 30 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 0.9375,
   proximityMaxPct: 0.9375,
@@ -161,6 +165,7 @@ export const SPCX: MarketProfile = {
   impulseTriggerPct: 0.875,
   impulseCoolPct: 0.35,
   impulseWindowMs: 50_000,
+  coolStallMs: 30 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 0.625,
   proximityMaxPct: 0.625,
@@ -201,6 +206,7 @@ export const TSLA: MarketProfile = {
   impulseTriggerPct: 1.25,
   impulseCoolPct: 0.525,
   impulseWindowMs: 50_000,
+  coolStallMs: 30 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 0.9375,
   proximityMaxPct: 0.9375,
@@ -243,6 +249,7 @@ export const ETH: MarketProfile = {
   impulseTriggerPct: 1.25,
   impulseCoolPct: 0.56,
   impulseWindowMs: 50_000,
+  coolStallMs: 90_000,
   proximityMult: 1.25,
   proximityMinPct: 1.0,
   proximityMaxPct: 1.0,
@@ -285,6 +292,7 @@ export const GEV: MarketProfile = {
   impulseTriggerPct: 1.25,
   impulseCoolPct: 0.56,
   impulseWindowMs: 50_000,
+  coolStallMs: 30 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 1.0,
   proximityMaxPct: 1.0,
@@ -327,6 +335,7 @@ export const XAU: MarketProfile = {
   impulseTriggerPct: 0.65,
   impulseCoolPct: 0.35,
   impulseWindowMs: 50_000,
+  coolStallMs: 4 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 0.625,
   proximityMaxPct: 0.625,
@@ -369,6 +378,7 @@ export const BTC: MarketProfile = {
   impulseTriggerPct: 1,
   impulseCoolPct: 0.42,
   impulseWindowMs: 50_000,
+  coolStallMs: 90_000,
   proximityMult: 1.25,
   proximityMinPct: 0.75,
   proximityMaxPct: 0.75,
@@ -411,6 +421,7 @@ export const ANT: MarketProfile = {
   impulseTriggerPct: 1.05,
   impulseCoolPct: 0.3,
   impulseWindowMs: 50_000,
+  coolStallMs: 30 * 60_000,
   proximityMult: 1.7,
   proximityMinPct: 1.275,
   proximityMaxPct: 1.275,

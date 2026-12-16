@@ -177,10 +177,14 @@ export type EngineState = {
   campaignSide: "buy" | "sell" | null;
   /** Furthest price of this direction. A new extreme before the first bunch can extend the same leg. */
   campaignExtreme: number | null;
-  /** This direction already placed its cool bunch. Do not cool again until the other direction starts. */
+  /** This direction already placed its cool bunch. The next cool slides that one order. */
   campaignBunched: boolean;
   /** While flat impulse: measure the next leg from here instead of the stale last fill. */
   impulseAnchor: number | null;
+  /** Start of the current one-level box. A stall cool needs this to age. */
+  stallSince: number | null;
+  stallHigh: number | null;
+  stallLow: number | null;
   /** One-ticket reduce-only sell placed because the buy cap blocked a dump buy. */
   relief: { qty: number; baselinePos: number; price: number } | null;
   foreignMargin: number;

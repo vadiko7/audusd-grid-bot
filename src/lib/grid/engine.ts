@@ -2221,24 +2221,33 @@ function sameSideHolds(state: EngineState, side: Side): { price: number; qty: nu
   return out;
 }
 
-/** Add same-side bunches that sit within one level. The order rests at the price farther from the mark. */
+/** Within one level: sum onto the farther price. Traded through: add that size to the new bunch. */
 function mergeNearBunch(
   state: EngineState,
   side: Side,
   freshPrice: number,
   freshQty: number,
-): { price: number; qty: number; summed: boolean } {
-  const near = sameSideHolds(state, side).filter((old) => withinSpacingPct(state, old.price, freshPrice));
+): { price: number; qty: number; summed: boolean; ranPast: boolean } {
+  const holds = sameSideHolds(state, side);
+  const near = holds.filter((old) => withinSpacingPct(state, old.price, freshPrice));
+  const traded = holds.filter(
+    (old) =>
+      !near.includes(old) &&
+      !withinSpacingPct(state, old.price, state.mark) &&
+      legReached(old.price, state.impulseLegOrigin, state.impulseTurn),
+  );
   let price = freshPrice;
   let qty = freshQty;
   for (const old of near) {
     qty += old.qty;
     if (Math.abs(old.price - state.mark) > Math.abs(price - state.mark) + 1e-12) price = old.price;
   }
+  for (const old of traded) qty += old.qty;
   return {
     price: roundPrice(price, state.config.market.priceDecimals),
     qty,
-    summed: near.length > 0,
+    summed: near.length + traded.length > 0,
+    ranPast: traded.length > 0,
   };
 }
 
@@ -2401,7 +2410,13 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   state.lastFillAt = state.now;
   state.campaignBunched = true;
   if (acc) ratchetHighest(state, price, `${tag} bunch placed`);
-  const where = merged.summed ? "farther price, sizes summed" : tag === "cool" ? "cool mark" : "switch mark";
+  const where = merged.ranPast
+    ? "new bunch, size from the bunch price traded through"
+    : merged.summed
+      ? "farther price, sizes summed"
+      : tag === "cool"
+        ? "cool mark"
+        : "switch mark";
   pushLog(
     state,
     "place",

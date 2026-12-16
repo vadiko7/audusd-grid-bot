@@ -1543,9 +1543,11 @@ describe("SPCX accumulate", () => {
     step(s, { now: 22_000, mark: 133.1, live: live(133.1) });
     assert.equal(s.impulse, "none");
     const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
-    assert.equal(buys.length, 1, "the same bunch slides; it is not a second order");
-    assert.ok(Math.abs(buys[0]!.qty - firstQty) / firstQty < 0.35, "same size");
-    assert.ok(buys[0]!.price < first.price, "slid to the new cool mark");
+    assert.equal(buys.length, 1, "traded through the old buy, so it is one order at the new cool");
+    const fresh = baseQty(133.1, 25, SPCX.sizeDecimals);
+    assert.ok(buys[0]!.qty > firstQty + fresh * 0.5, "the old size is added to the new bunch");
+    assert.ok(buys[0]!.price < first.price, "the order sits at the new cool, not back at the old price");
+    assert.ok(!s.orders.some((o) => Math.abs(o.price - first.price) < 0.05));
   });
 
   it("a cancelled bunch is placed back when price never reaches it", () => {

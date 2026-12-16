@@ -182,8 +182,23 @@ function saveOwned() {
   writeFileSync(OWNED_PATH, `${JSON.stringify(dump, null, 2)}\n`);
 }
 
+function isLoggedOrder(book: Book, id: string): boolean {
+  return book.engine.orderLog.some((r) => r.symbol === book.market.symbol && r.exchangeId === id);
+}
+
 function isMine(owned: Owned, order: { id: string }): boolean {
   return owned.ids.some((x) => x.id === order.id);
+}
+
+function claimOwned(book: Book, order: GridOrder, ids: Map<string, number>, clients: Map<number, number>, skip: Map<string, number>, liveByClient: Map<number, number>, now: number) {
+  if (skip.has(order.id)) {
+    log(`${book.market.symbol} adopt ${order.id} ${order.side} ${order.price} — bot order, was skipped`);
+  }
+  skip.delete(order.id);
+  ids.set(order.id, now);
+  if (order.clientOrderIndex != null && (liveByClient.get(order.clientOrderIndex) ?? 0) === 1) {
+    clients.set(order.clientOrderIndex, now);
+  }
 }
 
 function isSkipped(owned: Owned, id: string): boolean {
@@ -227,22 +242,14 @@ function adoptOrders(book: Book, liveOrders: GridOrder[]) {
       [1, 2, 3, book.market.harvestSellFrac ?? 0.25, book.market.reloadSellFrac ?? 0.9],
       book.market.minQuoteNotional ?? 13,
     );
-    if (ids.has(o.id)) {
-      ids.set(o.id, now);
-      skip.delete(o.id);
+    if (ids.has(o.id) || isLoggedOrder(book, o.id)) {
+      claimOwned(book, o, ids, clients, skip, liveByClient, now);
       continue;
     }
     // Ticket / 25% / 90% clips are this bot's, even if an earlier poll parked them in skip.
     // Odd-size manuals stay skipped and are never cancelled.
     if (sized) {
-      if (skip.has(o.id)) {
-        log(`${book.market.symbol} adopt ${o.id} ${o.side} ${o.price} — grid-sized, was skipped`);
-      }
-      skip.delete(o.id);
-      ids.set(o.id, now);
-      if (o.clientOrderIndex != null && (liveByClient.get(o.clientOrderIndex) ?? 0) === 1) {
-        clients.set(o.clientOrderIndex, now);
-      }
+      claimOwned(book, o, ids, clients, skip, liveByClient, now);
       continue;
     }
     skip.set(o.id, now);
@@ -554,7 +561,8 @@ async function executeActions(book: Book, actions: EngineAction[]) {
     if (action.type !== "cancel") continue;
     if (action.orderId.startsWith("pending:")) continue;
     if (book.giveUp.has(action.orderId)) continue;
-    if (book.manuals.some((o) => o.id === action.orderId) || isSkipped(book.owned, action.orderId) || !isMine(book.owned, { id: action.orderId })) {
+    const logged = isLoggedOrder(book, action.orderId);
+    if (!logged && (book.manuals.some((o) => o.id === action.orderId) || isSkipped(book.owned, action.orderId) || !isMine(book.owned, { id: action.orderId }))) {
       log(`${m.symbol} skip cancel ${action.orderId} — not a bot order`);
       continue;
     }

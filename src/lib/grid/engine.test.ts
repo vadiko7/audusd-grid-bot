@@ -1578,9 +1578,12 @@ describe("SPCX accumulate", () => {
     assert.ok(s.openHolds.some((t) => t.parked && Math.abs(t.price - 130) < 1e-6));
     step(s, { now: 12_000, mark: 142.4, live: live(142.4, [parkedBuy]) });
     assert.equal(s.impulse, "none");
-    assert.ok(!s.orders.some((o) => Math.abs(o.price - 130) < 1e-6), "the deep buy is not put back under the rally");
+    assert.ok(
+      s.orders.some((o) => o.side === "buy" && Math.abs(o.price - 130) < 1e-6),
+      "the rally never traded 130, and 142 is not within one level, so the buy comes back",
+    );
     const sell = s.orders.find((o) => o.holdUntilFill && o.side === "sell");
-    assert.ok(sell && Math.abs(sell.price - 142.4) < 0.05, "one sell at the cool mark");
+    assert.ok(sell && Math.abs(sell.price - 142.4) < 0.05, "the cool still places its sell");
   });
 
   it("unreached order is put back and a new bunch opens at the price that was reached", () => {
@@ -1611,13 +1614,13 @@ describe("SPCX accumulate", () => {
     assert.equal(s.impulse, "sell");
     step(s, { now: 12_000, mark: 137, live: live(137, []) });
     assert.equal(s.impulse, "none");
-    assert.ok(!s.orders.some((o) => Math.abs(o.price - 130) < 1e-6), "the unreached buy is not put back");
-    const reached = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
-    assert.equal(reached.length, 1);
-    assert.ok(Math.abs(reached[0]!.price - 137) < 0.05, "one buy at the cool mark");
+    const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
+    assert.ok(buys.some((o) => Math.abs(o.price - 130) < 1e-6), "130 was never traded, so that buy comes back");
+    assert.ok(buys.some((o) => Math.abs(o.price - 137) < 0.05), "and the cool opens its own buy");
+    assert.equal(buys.length, 2);
   });
 
-  it("a reach inside the old bunch spacing is one order at the old price, reached size", () => {
+  it("outside one level, an unreached bunch comes back beside the new cool order", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 8000 });
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
@@ -1646,9 +1649,11 @@ describe("SPCX accumulate", () => {
     step(s, { now: 12_000, mark: 137.8, live: live(137.8, []) });
     assert.equal(s.impulse, "none");
     const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
-    assert.equal(buys.length, 1, "one order, slid to the cool mark");
-    assert.ok(Math.abs(buys[0]!.price - 137.8) < 0.05);
-    assert.ok(Math.abs(buys[0]!.qty - 0.19) / 0.19 < 0.35, "same size, not a bigger stack");
+    assert.equal(buys.length, 2, "136 was not traded and is outside one 0.50% level of 137.8");
+    assert.ok(buys.some((o) => Math.abs(o.price - 136) < 1e-6), "the old buy is restored, not summed");
+    const freshOne = buys.find((o) => Math.abs(o.price - 137.8) < 0.05);
+    assert.ok(freshOne);
+    assert.ok(Math.abs(freshOne.qty - 0.19) / 0.19 < 0.35, "the new ticket does not include the far size");
   });
 
   it("a cool within one spacing percent sums the old bunch onto the farther price", () => {
@@ -2510,14 +2515,15 @@ describe("proximity leftovers", () => {
     assert.equal(s.impulse, "sell", "past the trigger this pullback switches and places the sell now");
     const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
     const buys = s.orders.filter((o) => o.mine !== false && o.side === "buy");
-    assert.equal(sells.length, 1, `sells ${sells.map((o) => o.price).join(",")}`);
-    assert.ok(Math.abs(sells[0]!.price - 129.53) < 0.05, "one sell at the cool mark");
-    assert.equal(buys.length, 0, `no bid under the rally: ${buys.map((o) => o.price).join(",")}`);
+    assert.equal(sells.length, 2, `new sell plus unreached 132.18: ${sells.map((o) => o.price).join(",")}`);
+    assert.ok(sells.some((o) => Math.abs(o.price - 129.53) < 0.05), "switch sell at the mark");
+    assert.ok(sells.some((o) => Math.abs(o.price - 132.18) < 0.02), "132.18 was above the high, so it comes back");
+    assert.equal(buys.length, 0, `bids were traded on the way up: ${buys.map((o) => o.price).join(",")}`);
     assert.ok(s.orders.some((o) => o.id === "manual"));
     assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
     const resting = s.orders.filter((o) => o.side === "sell" && o.mine !== false);
     step(s, { now: 22_000, mark: 129.53, live: live(129.53, resting) });
-    assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "sell").length, 1);
+    assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "sell").length, 2);
     assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "buy").length, 0);
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy"));
   });

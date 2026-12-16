@@ -104,6 +104,7 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     impulseStarted: false,
     impulseSwitched: false,
     impulseTurn: null,
+    impulseLegOrigin: null,
     impulseOrigin: null,
     impulseExtreme: null,
     campaignOrigin: null,
@@ -779,6 +780,8 @@ type PlaceOpts = {
   allowUnderwater?: boolean;
   /** Up-impulse probe. Not an old bunch for the cool to absorb. */
   impulseProbe?: boolean;
+  /** Cool bunch, or a far unreached bunch put back beside it. */
+  allowStackedHold?: boolean;
 };
 
 function gateCandidate(state: EngineState, side: Side, target: number, opts: PlaceOpts = {}): GateFail | null {
@@ -858,9 +861,12 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
   }
 
   // A hold is still the bot's order. allowExtra does not make a second one legal.
-  const sameSide = state.orders.filter((o) => isMineOrder(o) && o.side === side).length;
-  if (sameSide >= 1) {
-    return { reason: `already have a ${side} (max 1 per side)` };
+  // A cool or switch may put an unreached bunch back beside the new one.
+  if (!opts.allowStackedHold) {
+    const sameSide = state.orders.filter((o) => isMineOrder(o) && o.side === side).length;
+    if (sameSide >= 1) {
+      return { reason: `already have a ${side} (max 1 per side)` };
+    }
   }
 
   if (isFlat(state) && side !== (state.config.market.prefer === "long" ? "buy" : "sell")) {
@@ -1312,30 +1318,10 @@ function keepOnePerSide(state: EngineState) {
 
 function reopenMissingHolds(state: EngineState) {
   if (!state.config.armed || state.accountSource !== "live" || state.openHolds.length === 0) return;
-  const pending: OpenHold[] = [];
   for (const ticket of state.openHolds) {
     const resting = state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor));
     if (resting || ticket.parked) continue;
     if (state.now - (ticket.triedAt ?? 0) < 20_000) continue;
-    pending.push(ticket);
-  }
-  const allow = new Set<OpenHold>();
-  for (const side of ["buy", "sell"] as const) {
-    if (side === "buy" && upLegOpen(state)) continue;
-    const group = pending.filter((t) => t.side === side);
-    if (group.length === 0) continue;
-    if (state.orders.some((o) => isMineOrder(o) && o.side === side)) continue;
-    const best = group.reduce((a, b) =>
-      Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b,
-    );
-    allow.add(best);
-  }
-  if (pending.some((t) => !allow.has(t))) {
-    const drop = new Set(pending.filter((t) => !allow.has(t)));
-    state.openHolds = state.openHolds.filter((t) => !drop.has(t));
-  }
-  for (const ticket of pending) {
-    if (!allow.has(ticket)) continue;
     ticket.triedAt = state.now;
     placeLimit(state, ticket.side, ticket.price, "reopen impulse until fill", {
       qty: ticket.qty,
@@ -1343,6 +1329,9 @@ function reopenMissingHolds(state: EngineState) {
       allowExtra: true,
       allowImpulse: true,
       holdUntilFill: true,
+      allowStackedHold: true,
+      allowUnderwater: true,
+      ignoreJustFilled: true,
     });
   }
 }
@@ -1841,6 +1830,7 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseSwitched = true;
       state.impulseCooledFrom = finished === "buy" || finished === "sell" ? finished : null;
       state.impulseAnchor = state.mark;
+      state.impulseLegOrigin = state.impulseOrigin ?? state.campaignOrigin;
       state.impulseTurn = turn;
       state.impulseArmNext = null;
       rememberCampaign(state, switchTo, turn > 0 ? turn : state.mark, state.mark);
@@ -1866,6 +1856,7 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseJustCooled = true;
       state.impulseCooledFrom = state.impulse;
       state.impulseAnchor = state.mark;
+      state.impulseLegOrigin = state.impulseOrigin ?? state.campaignOrigin;
       state.impulseTurn = state.impulseExtreme;
       state.impulseArmNext = null;
       resetStall(state);
@@ -2273,21 +2264,83 @@ function releaseRelief(state: EngineState, why: string): boolean {
   return true;
 }
 
+function snapshotHolds(state: EngineState): OpenHold[] {
+  const out: OpenHold[] = state.openHolds.map((t) => ({ ...t }));
+  for (const order of state.orders) {
+    if (!isMineOrder(order) || !isHoldOrder(order) || order.impulseProbe) continue;
+    if (!(order.qty > 0) || !(order.price > 0)) continue;
+    if (out.some((t) => t.side === order.side && sameRung(t.price, order.price, state.factor))) continue;
+    out.push({ side: order.side, price: order.price, qty: order.qty });
+  }
+  return out;
+}
+
+/** The finished leg traded this price. Origin → extreme, either direction. */
+function legReached(price: number, origin: number | null, extreme: number | null): boolean {
+  if (!(price > 0) || !(extreme != null && extreme > 0)) return false;
+  const start = origin != null && origin > 0 ? origin : extreme;
+  const lo = Math.min(start, extreme);
+  const hi = Math.max(start, extreme);
+  return price >= lo - 1e-9 && price <= hi + 1e-9;
+}
+
+/** Old bunch the leg never traded, and the end is more than one spacing away. Put the same limit back. */
+function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: number): void {
+  const m = state.config.market;
+  for (const ticket of saved) {
+    if (legReached(ticket.price, state.impulseLegOrigin, state.impulseTurn)) continue;
+    if (!(endPrice > 0) || withinSpacingPct(state, ticket.price, endPrice)) continue;
+    if (state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor))) continue;
+    let qty = ticket.qty;
+    const reducing =
+      (state.position.size > 0 && ticket.side === "sell") ||
+      (state.position.size < 0 && ticket.side === "buy") ||
+      (isAccumulate(state) && ticket.side === "sell");
+    if (reducing) qty = roundQty(Math.min(qty, Math.abs(state.position.size)), m.sizeDecimals);
+    else qty = roundQty(qty, m.sizeDecimals);
+    const price = roundPrice(ticket.price, m.priceDecimals);
+    if (!(qty > 0) || !meetsExchangeMins(state, qty, price)) {
+      pushLog(state, "impulse", `unreached ${ticket.side.toUpperCase()} ${price.toFixed(m.priceDecimals)} not restored — below min`);
+      continue;
+    }
+    placeLimit(state, ticket.side, price, "restore unreached bunch", {
+      qty,
+      reduceOnly: Boolean(ticket.reduceOnly) || reducing,
+      allowExtra: true,
+      allowImpulse: true,
+      holdUntilFill: true,
+      ignoreJustFilled: true,
+      allowUnderwater: true,
+      allowStackedHold: true,
+    });
+  }
+}
+
 function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch"): void {
+  const saved = snapshotHolds(state);
+  const end = state.mark;
   const acc = isAccumulate(state);
   const m = state.config.market;
+  const why = tag === "cool" ? "cool replace" : "switch replace";
   const fresh = restOffCross(state, side);
+  const giveBack = () => {
+    dropOtherBotOrders(state, why);
+    putBackUnreached(state, saved, end);
+  };
   if (isFlat(state) && side !== (m.prefer === "long" ? "buy" : "sell")) {
+    giveBack();
     noteCoolAnchor(state);
     pushLog(state, "impulse", `${tag} skip ${side} — flat, prefer ${m.prefer}`);
     return;
   }
   if (acc && side === "buy" && !underBuyCap(state)) {
+    giveBack();
     noteCoolAnchor(state);
     pushLog(state, "impulse", `${tag} buy skipped — buy cap`);
     return;
   }
   if (acc && side === "sell" && (isFlat(state) || state.position.size <= 0)) {
+    giveBack();
     noteCoolAnchor(state);
     pushLog(state, "impulse", `${tag} sell skipped — no shorts`);
     return;
@@ -2304,11 +2357,11 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   if (reducing) qty = roundQty(Math.min(qty, Math.abs(state.position.size)), m.sizeDecimals);
   else qty = roundQty(qty, m.sizeDecimals);
   if (!(qty > 0) || !meetsExchangeMins(state, qty, price)) {
+    giveBack();
     noteCoolAnchor(state);
     pushLog(state, "impulse", `${tag} bunch skipped — below min, anchor follows the mark`);
     return;
   }
-  const why = tag === "cool" ? "cool replace" : "switch replace";
   const existing = state.orders.find(
     (o) => isMineOrder(o) && isHoldOrder(o) && o.side === side && sameRung(o.price, price, state.factor),
   );
@@ -2316,6 +2369,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     const ticket = state.openHolds.find((t) => t.side === side && sameRung(t.price, existing.price, state.factor));
     if (ticket) ticket.parked = false;
     dropOtherBotOrders(state, why, existing);
+    putBackUnreached(state, saved, end);
     state.campaignBunched = true;
     pushLog(
       state,
@@ -2336,10 +2390,12 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
       ignoreJustFilled: true,
     })
   ) {
+    putBackUnreached(state, saved, end);
     noteCoolAnchor(state);
     pushLog(state, "impulse", `${tag} bunch not placed — anchor follows the mark`);
     return;
   }
+  putBackUnreached(state, saved, end);
   state.lastFillPrice = price;
   state.lastFillSide = side;
   state.lastFillAt = state.now;

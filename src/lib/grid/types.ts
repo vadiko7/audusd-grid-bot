@@ -170,8 +170,10 @@ export type EngineState = {
   impulseStarted: boolean;
   /** This step flipped a hot leg. Place one bunch now; do not park it. */
   impulseSwitched: boolean;
-  /** Extreme of the leg that just cooled. Origin of the opposite impulse. */
+  /** Extreme of the leg that just cooled or switched. */
   impulseTurn: number | null;
+  /** Start of that same leg. A bunch outside this path was not reached. */
+  impulseLegOrigin: number | null;
   /** lastFill (or mark) when the current impulse started. */
   impulseOrigin: number | null;
   /** Furthest mark in the impulse direction. Bunch size uses this, not the bounce. */

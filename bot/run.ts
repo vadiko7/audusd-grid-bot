@@ -19,7 +19,7 @@ import {
 import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent, OrderRecord } from "../src/lib/grid/types.ts";
 import { sameRung, baseQty } from "../src/lib/grid/math.ts";
 import { fetchAccount, fetchActiveOrders, fetchMark, restBlockedFor, restReady, sendTx } from "./rest.ts";
-import { createAuthToken, dropSigner, refreshNonce, signCreateLimit, type LighterCreds } from "./signer.ts";
+import { createAuthToken, dropSigner, refreshNonce, signCancelOrder, signCreateLimit, type LighterCreds } from "./signer.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -236,12 +236,18 @@ function adoptOrders(book: Book, liveOrders: GridOrder[]) {
     liveByClient.set(o.clientOrderIndex, (liveByClient.get(o.clientOrderIndex) ?? 0) + 1);
   }
   for (const o of liveOrders) {
-    const sized = gridSized(
-      o,
-      book.engine.config.orderNotional,
-      book.market.sizeDecimals,
-      [1, 2, 3, book.market.harvestSellFrac ?? 0.25, book.market.reloadSellFrac ?? 0.9],
-      book.market.minQuoteNotional ?? 13,
+    const notionals = [book.engine.config.orderNotional];
+    if (book.market.orderNotional > 0 && book.market.orderNotional !== book.engine.config.orderNotional) {
+      notionals.push(book.market.orderNotional);
+    }
+    const sized = notionals.some((n) =>
+      gridSized(
+        o,
+        n,
+        book.market.sizeDecimals,
+        [1, 2, 3, book.market.harvestSellFrac ?? 0.25, book.market.reloadSellFrac ?? 0.9],
+        book.market.minQuoteNotional ?? 13,
+      ),
     );
     if (ids.has(o.id) || isLoggedOrder(book, o.id) || (o.clientOrderIndex != null && clients.has(o.clientOrderIndex))) {
       claimOwned(book, o, ids, clients, skip, liveByClient, now);
@@ -508,7 +514,8 @@ async function cancelViaPython(marketId: number, orderId: string): Promise<"ok" 
       env: process.env,
     });
     const out = `${stdout}\n${stderr}`;
-    if (/\bok\b/.test(out)) {
+    // Only the script's own "ok" line. An error string that happens to contain "ok" is not a cancel.
+    if (/^ok\b/m.test(stdout)) {
       pythonSigner = "ok";
       return "ok";
     }
@@ -556,6 +563,11 @@ function releaseRest(actions: EngineAction[], from: number, book: Book) {
   }
 }
 
+function releaseCancel(book: Book, orderId: string) {
+  book.engine.cancelledIds = book.engine.cancelledIds.filter((id) => id !== orderId);
+  delete book.engine.cancelSentAt[orderId];
+}
+
 async function executeActions(book: Book, actions: EngineAction[]) {
   if (actions.length === 0) return;
   const m = book.market;
@@ -563,14 +575,26 @@ async function executeActions(book: Book, actions: EngineAction[]) {
     if (action.type !== "cancel") continue;
     if (action.orderId.startsWith("pending:")) continue;
     if (book.giveUp.has(action.orderId)) continue;
-    const result = await cancelViaPython(m.marketId, action.orderId);
-    if (result === "ok") {
-      log(`${m.symbol} tx cancel ${action.side} ${action.price.toFixed(m.priceDecimals)} ${action.orderId}`);
-      await new Promise((r) => setTimeout(r, 700));
-      continue;
+    let sent = false;
+    try {
+      const signed = await signCancelOrder(creds, { marketIndex: m.marketId, orderIndex: action.orderId });
+      const res = await sendTx({ ...signed, accountIndex: creds.accountIndex, apiKeyIndex: creds.apiKeyIndex });
+      log(`${m.symbol} tx cancel ${action.side} ${action.price.toFixed(m.priceDecimals)} ${action.orderId} ${res.hash ?? ""}`);
+      sent = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log(`${m.symbol} cancel signer ${action.orderId} ${msg.slice(0, 160)} — trying python`);
+      await refreshNonce(creds).catch(() => {});
+      const result = await cancelViaPython(m.marketId, action.orderId);
+      if (result === "ok") {
+        log(`${m.symbol} tx cancel ${action.side} ${action.price.toFixed(m.priceDecimals)} ${action.orderId}`);
+        sent = true;
+      } else {
+        log(`${m.symbol} cancel failed ${action.orderId} ${result} — next tick`);
+      }
     }
-    if (result === "missing") continue;
-    log(`${m.symbol} cancel leftover ${action.orderId} ${result} — will retry`);
+    if (!sent) releaseCancel(book, action.orderId);
+    await new Promise((r) => setTimeout(r, 300));
   }
   await refreshNonce(creds).catch(() => {});
   for (let i = 0; i < actions.length; i++) {

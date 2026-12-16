@@ -26,6 +26,11 @@ async def main() -> None:
     if err:
         print("err", err, file=sys.stderr)
         sys.exit(1)
+    code = getattr(resp, "code", None)
+    if code not in (None, 200):
+        msg = getattr(resp, "message", None) or resp
+        print("err", code, msg, file=sys.stderr)
+        sys.exit(1)
     h = getattr(resp, "tx_hash", None) or getattr(resp, "hash", None) or resp
     print("ok", h)
 

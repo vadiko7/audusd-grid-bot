@@ -137,32 +137,42 @@ export async function signCreateMarket(
 
 export async function refreshNonce(creds: LighterCreds): Promise<void> {
   const client = await getClient(creds);
-  const c = client as unknown as { hardRefreshNonce?: () => Promise<void>; acknowledgeFailure?: () => void };
+  const c = client as unknown as {
+    hardRefreshNonce?: () => Promise<void>;
+    acknowledgeFailure?: () => void;
+    nonceCache?: { clearAllCache?: () => void };
+  };
+  // The cache that actually signs is nonceCache, not the unused nonceManager.
+  // A failed cancel must not leave that cache one nonce ahead of the exchange.
+  c.nonceCache?.clearAllCache?.();
   c.acknowledgeFailure?.();
   if (c.hardRefreshNonce) await c.hardRefreshNonce();
+}
+
+function txOrderIndex(txInfo: string): string | null {
+  try {
+    const j = JSON.parse(txInfo) as { Index?: number | string; index?: number | string };
+    const v = j.Index ?? j.index;
+    return v == null ? null : String(v);
+  } catch {
+    return null;
+  }
 }
 
 export async function signCancelOrder(
   creds: LighterCreds,
   params: { marketIndex: number; orderIndex: string | number },
 ): Promise<SignedTx> {
-  await getClient(creds);
-  const nonce = await fetchNextNonce(creds.accountIndex, creds.apiKeyIndex);
-  const fn = (globalThis as unknown as {
-    SignCancelOrder?: (...args: unknown[]) => { error?: string; txType?: number; txInfo?: string };
-  }).SignCancelOrder;
-  if (typeof fn !== "function") throw new Error("SignCancelOrder WASM missing");
-  const idx = Number(params.orderIndex);
-  if (!Number.isFinite(idx)) throw new Error(`bad order index ${params.orderIndex}`);
-  let result = fn(params.marketIndex, idx, nonce, creds.apiKeyIndex, creds.accountIndex);
-  if (result?.error || !result?.txInfo) {
-    result = fn(params.marketIndex, idx, 0, nonce, creds.apiKeyIndex, creds.accountIndex);
-  }
-  if (result?.error) throw new Error(result.error);
-  if (!result?.txInfo) throw new Error("WASM cancel produced no tx");
-  const txType = Number(result.txType) || 15;
-  process.stdout.write(`${new Date().toISOString()} cancel one ${idx} nonce ${nonce} txType ${txType}\n`);
-  return { txType, txInfo: String(result.txInfo) };
+  const client = await getClient(creds);
+  const raw = String(params.orderIndex);
+  if (!/^-?\d+$/.test(raw)) throw new Error(`bad order index ${params.orderIndex}`);
+  const orderIndex = Number(raw);
+  // Above 2^53 a JS number is the wrong integer. Python gets the original string.
+  if (!Number.isSafeInteger(orderIndex)) throw new Error(`order index ${raw} does not fit a safe integer`);
+  const signed = await captureSign(client, () => client.cancelOrder({ marketIndex: params.marketIndex, orderIndex }));
+  const got = txOrderIndex(signed.txInfo);
+  if (got !== raw) throw new Error(`cancel signed index ${got ?? "none"} but order is ${raw}`);
+  return signed;
 }
 
 export async function signCancelAllAccount(creds: LighterCreds): Promise<SignedTx> {

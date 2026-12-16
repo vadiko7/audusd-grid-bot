@@ -406,12 +406,7 @@ function journalGhosts(state: EngineState, prev: GridOrder[]): GridOrder[] {
     if (rec.status !== "open" || rec.symbol !== state.config.market.symbol) continue;
     if (!(rec.qty > 0) || !(rec.price > 0)) continue;
     const id = rec.exchangeId && rec.exchangeId.length > 0 ? rec.exchangeId : rec.id;
-    const already = prev.some(
-      (o) =>
-        o.journalId === rec.id ||
-        o.id === id ||
-        (isMineOrder(o) && o.side === rec.side && sameRung(o.price, rec.price, state.factor)),
-    );
+    const already = prev.some((o) => o.journalId === rec.id || o.id === id);
     if (already) continue;
     out.push({
       id,
@@ -425,6 +420,37 @@ function journalGhosts(state: EngineState, prev: GridOrder[]): GridOrder[] {
     });
   }
   return out;
+}
+
+function ensureJournalRows(state: EngineState) {
+  const symbol = state.config.market.symbol;
+  for (const order of state.orders) {
+    if (order.id.startsWith("pending:")) continue;
+    const row = state.orderLog.find(
+      (r) =>
+        r.status === "open" &&
+        r.symbol === symbol &&
+        (r.exchangeId === order.id || (order.journalId != null && r.id === order.journalId)),
+    );
+    if (row && row.exchangeId !== order.id && !rowIsPlaceholder(row)) {
+      if (!isMineOrder(order)) continue;
+      rememberOrder(state, order, "on book", Boolean(order.reduceOnly));
+      continue;
+    }
+    if (row) {
+      order.journalId = row.id;
+      order.mine = true;
+      if (row.exchangeId !== order.id) {
+        row.exchangeId = order.id;
+        row.price = order.price;
+        row.qty = order.qty;
+        pushOrderEvent(state, row, "update");
+      }
+      continue;
+    }
+    if (!isMineOrder(order)) continue;
+    rememberOrder(state, order, "on book", Boolean(order.reduceOnly));
+  }
 }
 
 function ingestLive(state: EngineState, live: LiveAccount) {
@@ -443,7 +469,13 @@ function ingestLive(state: EngineState, live: LiveAccount) {
       delete state.cancelSentAt[id];
     }
   }
-  const liveOpen = live.orders;
+  const liveOpen = live.orders.map((order) => {
+    const rec = state.orderLog.find(
+      (r) => r.status === "open" && r.symbol === state.config.market.symbol && r.exchangeId === order.id,
+    );
+    if (!rec) return order;
+    return { ...order, mine: true, journalId: rec.id };
+  });
   const nextIds = new Set(liveOpen.map((o) => o.id));
   const ghosts = journalGhosts(state, prev);
   const injected = new Set(ghosts.map((o) => o.id));
@@ -592,6 +624,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   if (wasNone) {
     pushLog(state, "info", `live account ${live.accountIndex} · equity $${live.equity.toFixed(2)}`);
   }
+  ensureJournalRows(state);
 }
 
 function dedupRungs(state: EngineState, orders: GridOrder[]): GridOrder[] {
@@ -894,14 +927,31 @@ function pushOrderEvent(state: EngineState, rec: OrderRecord, event: OrderEvent[
   state.orderEvents = [...state.orderEvents, { ...rec, event }];
 }
 
+function rowIsPlaceholder(rec: OrderRecord): boolean {
+  return !rec.exchangeId || rec.exchangeId.startsWith("pending:");
+}
+
 function rememberOrder(state: EngineState, order: GridOrder, why: string, reduceOnly: boolean) {
   const price = order.price;
-  const existing = [...state.orderLog]
-    .reverse()
-    .find((r) => r.status === "open" && r.side === order.side && sameRung(r.price, price, state.factor));
+  const symbol = state.config.market.symbol;
+  const byExchange = state.orderLog.find(
+    (r) => r.status === "open" && r.symbol === symbol && r.exchangeId === order.id,
+  );
+  const placeholder = byExchange
+    ? undefined
+    : [...state.orderLog].reverse().find(
+        (r) =>
+          r.status === "open" &&
+          r.symbol === symbol &&
+          r.side === order.side &&
+          sameRung(r.price, price, state.factor) &&
+          rowIsPlaceholder(r),
+      );
+  const existing = byExchange ?? placeholder;
   if (existing) {
     order.journalId = existing.id;
     existing.exchangeId = order.id;
+    existing.price = price;
     existing.qty = order.qty;
     existing.notional = order.notional;
     existing.why = why;
@@ -946,7 +996,14 @@ function orderRecordOf(state: EngineState, order: GridOrder): OrderRecord | unde
   }
   return [...state.orderLog]
     .reverse()
-    .find((r) => r.status === "open" && r.side === order.side && sameRung(r.price, order.price, state.factor));
+    .find(
+      (r) =>
+        r.status === "open" &&
+        r.symbol === state.config.market.symbol &&
+        r.side === order.side &&
+        sameRung(r.price, order.price, state.factor) &&
+        (rowIsPlaceholder(r) || r.exchangeId === order.id),
+    );
 }
 
 function reducePnl(state: EngineState, side: Side, price: number, qty: number): number | null {
@@ -1004,7 +1061,8 @@ function openJournalFor(state: EngineState, order: GridOrder): OrderRecord | und
         r.status === "open" &&
         r.symbol === symbol &&
         r.side === order.side &&
-        sameRung(r.price, order.price, state.factor),
+        sameRung(r.price, order.price, state.factor) &&
+        rowIsPlaceholder(r),
     );
 }
 

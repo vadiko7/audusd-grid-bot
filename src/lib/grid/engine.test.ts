@@ -2684,6 +2684,39 @@ function journalRow(partial: Partial<OrderRecord> & Pick<OrderRecord, "id" | "si
 }
 
 describe("order book survives restart", () => {
+  it("two open rows on one side are two orders, and the extra is cancelled", () => {
+    const s = createInitialState({ market: ANT });
+    s.lastFillPrice = 133;
+    s.lastFillAt = 1;
+    s.highestLvl = 133;
+    s.position = { size: 1, entry: 130 };
+    s.positionTracked = true;
+    setArmed(s, true);
+    restoreOrderLog(s, [
+      journalRow({ id: "ANT-1-1", exchangeId: "ex-a", symbol: "ANT", side: "buy", price: 131.8, qty: 0.19 }),
+      journalRow({ id: "ANT-1-2", exchangeId: "ex-b", symbol: "ANT", side: "buy", price: 130.72, qty: 0.19 }),
+    ]);
+    step(s, {
+      now: 50_000,
+      mark: 133.3,
+      live: liveAccount({
+        equity: 10_000,
+        position: { size: 1, entry: 130 },
+        positionNotional: 133.3,
+        orders: [
+          { id: "ex-a", side: "buy", price: 131.8, qty: 0.19, notional: 25, placedAt: 1_000, mine: false },
+          { id: "ex-b", side: "buy", price: 130.72, qty: 0.19, notional: 25, placedAt: 1_000, mine: false },
+        ],
+      }),
+    });
+    const openBuys = s.orderLog.filter((r) => r.status === "open" && r.side === "buy" && (r.exchangeId === "ex-a" || r.exchangeId === "ex-b"));
+    assert.equal(openBuys.length, 0, "neither resting bid is the live level, so both rows close");
+    const cancels = s.actions.filter((a) => a.type === "cancel");
+    assert.ok(cancels.some((a) => a.orderId === "ex-a"));
+    assert.ok(cancels.some((a) => a.orderId === "ex-b"));
+    assert.equal(s.orderLog.filter((r) => r.id === "ANT-1-1" || r.id === "ANT-1-2").length, 2);
+  });
+
   it("keeps the same open row when the order is still on the book", () => {
     const s = createInitialState({ market: GEV });
     s.lastFillPrice = 650;

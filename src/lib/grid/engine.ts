@@ -2221,13 +2221,19 @@ function sameSideHolds(state: EngineState, side: Side): { price: number; qty: nu
   return out;
 }
 
-/** Within one level: sum onto the farther price. Traded through: add that size to the new bunch. */
+/** Buy rests below the mark. Sell rests above it. The other side is before the market. */
+function restsBeyondMarket(side: Side, price: number, mark: number): boolean {
+  if (!(price > 0) || !(mark > 0)) return false;
+  return side === "buy" ? price < mark - 1e-12 : price > mark + 1e-12;
+}
+
+/** Within one level: sum. Price moves only to an old bunch farther past the market. Closer, or before the market, joins the new order. Traded through always joins the new order. */
 function mergeNearBunch(
   state: EngineState,
   side: Side,
   freshPrice: number,
   freshQty: number,
-): { price: number; qty: number; summed: boolean; ranPast: boolean } {
+): { price: number; qty: number; summed: boolean; ranPast: boolean; atFarther: boolean } {
   const holds = sameSideHolds(state, side);
   const near = holds.filter((old) => withinSpacingPct(state, old.price, freshPrice));
   const traded = holds.filter(
@@ -2240,6 +2246,8 @@ function mergeNearBunch(
   let qty = freshQty;
   for (const old of near) {
     qty += old.qty;
+    if (legReached(old.price, state.impulseLegOrigin, state.impulseTurn)) continue;
+    if (!restsBeyondMarket(side, old.price, state.mark)) continue;
     if (Math.abs(old.price - state.mark) > Math.abs(price - state.mark) + 1e-12) price = old.price;
   }
   for (const old of traded) qty += old.qty;
@@ -2248,6 +2256,7 @@ function mergeNearBunch(
     qty,
     summed: near.length + traded.length > 0,
     ranPast: traded.length > 0,
+    atFarther: Math.abs(price - freshPrice) > 1e-9,
   };
 }
 
@@ -2412,11 +2421,13 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   if (acc) ratchetHighest(state, price, `${tag} bunch placed`);
   const where = merged.ranPast
     ? "new bunch, size from the bunch price traded through"
-    : merged.summed
-      ? "farther price, sizes summed"
-      : tag === "cool"
-        ? "cool mark"
-        : "switch mark";
+    : merged.atFarther
+      ? "farther bunch, past the market"
+      : merged.summed
+        ? "market, closer or before-market bunch added"
+        : tag === "cool"
+          ? "cool mark"
+          : "switch mark";
   pushLog(
     state,
     "place",

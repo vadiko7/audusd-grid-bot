@@ -1658,7 +1658,7 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs(freshOne.qty - 0.19) / 0.19 < 0.35, "the new ticket does not include the far size");
   });
 
-  it("a cool within one spacing percent sums the old bunch onto the farther price", () => {
+  it("a bunch before the market adds onto the new order at the market", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 8000 });
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
@@ -1684,14 +1684,83 @@ describe("SPCX accumulate", () => {
       });
     step(s, { now: 10_000, mark: 138.7, live: live(138.7, [old]) });
     assert.equal(s.impulse, "sell");
-    assert.ok(s.openHolds.some((t) => t.parked && Math.abs(t.price - 139.5) < 1e-6));
     step(s, { now: 12_000, mark: 139.46, live: live(139.46, []) });
-    assert.equal(s.impulse, "none", "half a percent back cools; it is under the 0.875 trigger");
+    assert.equal(s.impulse, "none");
     const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
     assert.equal(buys.length, 1);
-    assert.ok(Math.abs(buys[0]!.price - 139.5) < 0.02, "the farther price, not the cool tick");
+    assert.ok(Math.abs(buys[0]!.price - 139.45) < 0.02, "139.50 is above the mark, so the order stays at the market");
     const fresh = baseQty(139.46, 25, SPCX.sizeDecimals);
-    assert.ok(buys[0]!.qty > fresh + 0.2, "old 0.30 is added to the new ticket");
+    assert.ok(buys[0]!.qty > fresh + 0.2, "the old 0.30 is still added");
+  });
+
+  it("an unreached bunch farther past the market takes the price", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 8000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.highestLvl = 140;
+    s.position = { size: 4, entry: 138 };
+    setArmed(s, true);
+    const old = {
+      id: "deep-buy",
+      side: "buy" as const,
+      price: 141.5,
+      qty: 0.3,
+      notional: 42,
+      placedAt: 1,
+      mine: true,
+      holdUntilFill: true,
+    };
+    const live = (mark: number, orders: typeof s.orders = []) =>
+      liveAccount({
+        equity: 8000,
+        position: { size: 4, entry: 138 },
+        positionNotional: 4 * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 136, live: live(136, [old]) });
+    assert.equal(s.impulse, "sell");
+    step(s, { now: 12_000, mark: 142, live: live(142) });
+    assert.equal(s.impulse, "buy", "the bounce through the trigger switches");
+    const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
+    assert.equal(buys.length, 1);
+    assert.ok(Math.abs(buys[0]!.price - 141.5) < 0.02, "141.50 is below the mark and farther than the new buy");
+    const fresh = baseQty(142, 25, SPCX.sizeDecimals);
+    assert.ok(buys[0]!.qty > fresh + 0.2);
+  });
+
+  it("an unreached bunch already before the market joins the new order", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 8000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.highestLvl = 140;
+    s.position = { size: 4, entry: 138 };
+    setArmed(s, true);
+    const old = {
+      id: "through-buy",
+      side: "buy" as const,
+      price: 142.4,
+      qty: 0.3,
+      notional: 42.7,
+      placedAt: 1,
+      mine: true,
+      holdUntilFill: true,
+    };
+    const live = (mark: number, orders: typeof s.orders = []) =>
+      liveAccount({
+        equity: 8000,
+        position: { size: 4, entry: 138 },
+        positionNotional: 4 * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 136, live: live(136, [old]) });
+    step(s, { now: 12_000, mark: 142, live: live(142) });
+    assert.equal(s.impulse, "buy");
+    const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
+    assert.equal(buys.length, 1);
+    assert.ok(Math.abs(buys[0]!.price - 141.99) < 0.02, "142.40 is above the mark, so it does not take the price");
+    assert.ok(!s.orders.some((o) => Math.abs(o.price - 142.4) < 0.02));
+    const fresh = baseQty(142, 25, SPCX.sizeDecimals);
+    assert.ok(buys[0]!.qty > fresh + 0.2);
   });
 
   it("impulse cool bunch and ±1 ignore nearby leftover holds (same-rung only)", () => {
@@ -1742,7 +1811,7 @@ describe("SPCX accumulate", () => {
     assert.equal(s.impulse, "none");
     const replaced = s.orders.filter((o) => o.holdUntilFill && o.side === "sell" && !o.impulseProbe);
     assert.equal(replaced.length, 1, "one sell");
-    assert.ok(Math.abs(replaced[0]!.price - 144.5) < 0.02, "within one level the order sits at the farther price");
+    assert.ok(Math.abs(replaced[0]!.price - 143.91) < 0.02, "144.50 was traded through, so the size joins the sell at the market");
     assert.ok(replaced[0]!.qty > leftover.qty, "the old size is added to the new ticket");
     assert.ok(!s.orders.some((o) => o.impulseProbe), "the up leg does not leave a probe");
   });

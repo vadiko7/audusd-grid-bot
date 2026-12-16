@@ -1321,7 +1321,7 @@ describe("SPCX accumulate", () => {
     assert.equal(closed?.status, "canceled");
   });
 
-  it("UP cool on a hard reversal sells that leg once, then starts DOWN with no second bunch", () => {
+  it("UP switch on a hard reversal sells that leg once and the new leg is DOWN", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 5000 });
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
@@ -1340,7 +1340,7 @@ describe("SPCX accumulate", () => {
       }),
     });
     assert.equal(s.impulse, "buy");
-    assert.ok(!s.orders.some((o) => o.holdUntilFill), "no order until the leg cools");
+    assert.ok(!s.orders.some((o) => o.holdUntilFill), "no order until the leg cools or switches");
     step(s, {
       now: t0 + 100_000,
       mark: 136,
@@ -1351,16 +1351,16 @@ describe("SPCX accumulate", () => {
         orders: [],
       }),
     });
-    assert.equal(s.impulse, "none", "the giveback cools; it does not flip into DOWN on the same tick");
+    assert.equal(s.impulse, "sell", "giveback past the trigger switches to DOWN on this tick");
     const sellBunch = s.orders.filter((o) => o.holdUntilFill && o.side === "sell");
-    assert.equal(sellBunch.length, 1, "one sell at the cool mark");
+    assert.equal(sellBunch.length, 1, "one sell at the switch mark");
     assert.ok(Math.abs(sellBunch[0]!.price - 136) < 0.05);
-    assert.ok(s.logs.some((l) => l.message.includes("UP impulse cool")));
-    assert.ok(s.logs.some((l) => l.message.includes("no flip")));
-    assert.ok(!s.logs.some((l) => l.message.includes("DOWN impulse start after cool")));
+    assert.ok(s.logs.some((l) => l.message.includes("impulse switch")));
+    assert.ok(!s.logs.some((l) => l.message.includes("no flip")));
+    assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
   });
 
-  it("DOWN cool on a hard reversal buys that dump once, then starts UP with no second bunch", () => {
+  it("DOWN switch on a hard reversal buys that dump once and the new leg is UP", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 8000 });
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
@@ -1391,14 +1391,14 @@ describe("SPCX accumulate", () => {
         orders: [],
       }),
     });
-    assert.equal(s.impulse, "none");
+    assert.equal(s.impulse, "buy", "giveback past the trigger switches to UP on this tick");
     const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
-    assert.equal(buys.length, 1, "one buy at the cool mark");
+    assert.equal(buys.length, 1, "one buy at the switch mark");
     assert.ok(Math.abs(buys[0]!.price - 142) < 0.05);
     const one = baseQty(142, 25, SPCX.sizeDecimals);
-    assert.ok(Math.abs(buys[0]!.qty - one) / one < 0.35, "one ticket, same size if it slides later");
-    assert.ok(s.logs.some((l) => l.message.includes("DOWN impulse cool")));
-    assert.ok(!s.logs.some((l) => l.message.includes("UP impulse start after cool")));
+    assert.ok(Math.abs(buys[0]!.qty - one) / one < 0.35, "one ticket when nothing old is within a level");
+    assert.ok(s.logs.some((l) => l.message.includes("impulse switch")));
+    assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
   });
 
   it("dump cool uses the same leftovers → bunch → ±1 path", () => {
@@ -1462,7 +1462,7 @@ describe("SPCX accumulate", () => {
     assert.equal(s.impulse, "sell");
     const bounced = roundPrice(dumped * NATGAS.defaultFactor, NATGAS.priceDecimals);
     step(s, { now: t0 + 52_000, mark: bounced, live });
-    assert.equal(s.impulse, "none", "one full level back cools NATGAS");
+    assert.equal(s.impulse, "buy", "one level is already past NATGAS trigger, so the bounce switches");
     const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "buy");
     assert.ok(bunch, "1 missed rung must bunch");
     assert.ok(Math.abs(bunch.price - bounced) < 0.02);
@@ -1537,7 +1537,9 @@ describe("SPCX accumulate", () => {
     s.orders = s.orders.map((o) => (o.holdUntilFill && o.side === "buy" ? first : o));
     step(s, { now: 20_000, mark: 132, live: live(132, [first]) });
     assert.equal(s.impulse, "sell", "a new low starts the down leg again");
-    assert.ok(s.orders.some((o) => o.id === "bunch-1"), "the resting buy is not parked just because the label flipped");
+    assert.ok(!s.orders.some((o) => o.id === "bunch-1"), "the new impulse parks the resting buy");
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "bunch-1"));
+    assert.ok(s.openHolds.some((t) => t.parked && t.side === "buy"));
     step(s, { now: 22_000, mark: 133.1, live: live(133.1) });
     assert.equal(s.impulse, "none");
     const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
@@ -1572,7 +1574,8 @@ describe("SPCX accumulate", () => {
       });
     step(s, { now: 10_000, mark: 143.5, live: live(143.5, [parkedBuy]) });
     assert.equal(s.impulse, "buy");
-    assert.ok(s.orders.some((o) => o.id === "deep-buy"), "an up impulse does not park the old buy");
+    assert.ok(!s.orders.some((o) => o.id === "deep-buy"), "an up impulse parks the old buy");
+    assert.ok(s.openHolds.some((t) => t.parked && Math.abs(t.price - 130) < 1e-6));
     step(s, { now: 12_000, mark: 142.4, live: live(142.4, [parkedBuy]) });
     assert.equal(s.impulse, "none");
     assert.ok(!s.orders.some((o) => Math.abs(o.price - 130) < 1e-6), "the deep buy is not put back under the rally");
@@ -1648,6 +1651,42 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs(buys[0]!.qty - 0.19) / 0.19 < 0.35, "same size, not a bigger stack");
   });
 
+  it("a cool within one spacing percent sums the old bunch onto the farther price", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 8000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.highestLvl = 140;
+    s.position = { size: 4, entry: 138 };
+    setArmed(s, true);
+    const old = {
+      id: "near-buy",
+      side: "buy" as const,
+      price: 139.5,
+      qty: 0.3,
+      notional: 41.85,
+      placedAt: 1,
+      mine: true,
+      holdUntilFill: true,
+    };
+    const live = (mark: number, orders: typeof s.orders) =>
+      liveAccount({
+        equity: 8000,
+        position: { size: 4, entry: 138 },
+        positionNotional: 4 * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 138.7, live: live(138.7, [old]) });
+    assert.equal(s.impulse, "sell");
+    assert.ok(s.openHolds.some((t) => t.parked && Math.abs(t.price - 139.5) < 1e-6));
+    step(s, { now: 12_000, mark: 139.46, live: live(139.46, []) });
+    assert.equal(s.impulse, "none", "half a percent back cools; it is under the 0.875 trigger");
+    const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
+    assert.equal(buys.length, 1);
+    assert.ok(Math.abs(buys[0]!.price - 139.5) < 0.02, "the farther price, not the cool tick");
+    const fresh = baseQty(139.46, 25, SPCX.sizeDecimals);
+    assert.ok(buys[0]!.qty > fresh + 0.2, "old 0.30 is added to the new ticket");
+  });
+
   it("impulse cool bunch and ±1 ignore nearby leftover holds (same-rung only)", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 8000 });
     const last = 140;
@@ -1695,8 +1734,9 @@ describe("SPCX accumulate", () => {
     });
     assert.equal(s.impulse, "none");
     const replaced = s.orders.filter((o) => o.holdUntilFill && o.side === "sell" && !o.impulseProbe);
-    assert.equal(replaced.length, 1, "one sell at the cool mark");
-    assert.ok(Math.abs(replaced[0]!.price - mid) < 0.05);
+    assert.equal(replaced.length, 1, "one sell");
+    assert.ok(Math.abs(replaced[0]!.price - 144.5) < 0.02, "within one level the order sits at the farther price");
+    assert.ok(replaced[0]!.qty > leftover.qty, "the old size is added to the new ticket");
     assert.ok(!s.orders.some((o) => o.impulseProbe), "the up leg does not leave a probe");
   });
 
@@ -2242,7 +2282,7 @@ describe("proximity leftovers", () => {
     };
   }
 
-  it("ANT cancels the stale ladder and the extra bunch, and keeps the ±1 plus a manual", () => {
+  it("ANT cancels the non-hold ladder, keeps a resting bunch, and leaves the manual", () => {
     const s = createInitialState({ market: ANT, startingEquity: 10_000 });
     const last = 121.26;
     const lv = levelsFromAnchor(last, ANT, ANT.defaultFactor);
@@ -2257,13 +2297,13 @@ describe("proximity leftovers", () => {
     const sellDup = roundPrice(lv.sell * 1.001, ANT.priceDecimals);
     const orders = [
       ord("bid-lvl", "buy", lv.buy, 0.21, { holdUntilFill: false }),
-      ord("bid-dup-a", "buy", dupHi, 0.21),
-      ord("bid-dup-b", "buy", dupLo, 0.21),
-      ord("bid-bunch", "buy", last, 0.42),
-      ord("bid-far", "buy", far, 0.21),
+      ord("bid-dup-a", "buy", dupHi, 0.21, { holdUntilFill: false }),
+      ord("bid-dup-b", "buy", dupLo, 0.21, { holdUntilFill: false }),
+      ord("bid-hold", "buy", last, 0.42, { holdUntilFill: true }),
+      ord("bid-far", "buy", far, 0.21, { holdUntilFill: false }),
       ord("manual", "buy", 110, 2, { mine: false, holdUntilFill: false, notional: 220 }),
       ord("ask-lvl", "sell", lv.sell, 0.11, { holdUntilFill: false }),
-      ord("ask-dup", "sell", sellDup, 0.1061),
+      ord("ask-dup", "sell", sellDup, 0.1061, { holdUntilFill: false }),
     ];
     step(s, {
       now: 2_000,
@@ -2275,9 +2315,9 @@ describe("proximity leftovers", () => {
         orders,
       }),
     });
-    assert.ok(s.orders.some((o) => o.id === "bid-lvl"), "±1 buy stays");
-    assert.ok(!s.orders.some((o) => o.id === "bid-bunch"), "bunch does not sit beside the ±1");
-    assert.ok(!s.orders.some((o) => o.id === "bid-far"), "old ladder away from last fill is cancelled");
+    assert.ok(s.orders.some((o) => o.id === "bid-hold"), "a resting bunch stays until it fills");
+    assert.ok(!s.actions.some((a) => a.type === "cancel" && a.orderId === "bid-hold"));
+    assert.ok(!s.orders.some((o) => o.id === "bid-lvl" || o.id === "bid-far"), "non-hold ladder beside a bunch is cancelled");
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "bid-far"));
     assert.ok(s.orders.some((o) => o.id === "manual"));
     assert.ok(s.orders.some((o) => o.id === "ask-lvl"));
@@ -2285,7 +2325,6 @@ describe("proximity leftovers", () => {
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "bid-dup-a"));
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ask-dup"));
     assert.ok(!s.actions.some((a) => a.type === "cancel" && a.orderId === "manual"));
-    assert.ok(!s.openHolds.some((t) => Math.abs(t.price - dupHi) < 0.02 || Math.abs(t.price - dupLo) < 0.02));
   });
 
   it("ANT up impulse cuts a resting ladder to one per side and does not buy under it", () => {
@@ -2304,17 +2343,18 @@ describe("proximity leftovers", () => {
     step(s, { now: 5_000, mark: 129.71, live: live(129.71, []) });
     assert.equal(s.impulse, "buy");
     const ladder = [118.52, 119.87, 122.44, 126.37].map((price, i) =>
-      ord(`b${i}`, "buy", price, 0.2),
+      ord(`b${i}`, "buy", price, 0.2, { holdUntilFill: false }),
     );
-    ladder.push(ord("s0", "sell", 130.09, 0.1), ord("s1", "sell", 131.4, 0.1));
+    ladder.push(
+      ord("s0", "sell", 130.09, 0.1, { holdUntilFill: false }),
+      ord("s1", "sell", 131.4, 0.1, { holdUntilFill: false }),
+    );
     step(s, { now: 8_000, mark: 129.9, live: live(129.9, ladder) });
     assert.equal(s.impulse, "buy", "rip is still the up leg");
     const buys = s.orders.filter((o) => o.mine !== false && o.side === "buy");
     const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
-    assert.ok(buys.length <= 1, `buys ${buys.map((o) => o.price).join(",")}`);
-    assert.ok(sells.length <= 1, `sells ${sells.map((o) => o.price).join(",")}`);
-    if (buys.length === 1) assert.ok(buys[0]!.price >= 126.37);
-    if (sells.length === 1) assert.ok(Math.abs(sells[0]!.price - 130.09) < 0.02);
+    assert.equal(buys.length, 0, `buys ${buys.map((o) => o.price).join(",")}`);
+    assert.equal(sells.length, 0, `sells ${sells.map((o) => o.price).join(",")}`);
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy" && a.price < 129));
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "b0"));
   });
@@ -2373,15 +2413,19 @@ describe("proximity leftovers", () => {
         orders,
       });
     const bids = [118.52, 119.87, 121.46, 122.44, 123.24, 123.98, 124.67, 126.39, 127.73];
-    const ladder = bids.map((price, i) => ord(`b${i}`, "buy", price, 0.2));
-    ladder.push(ord("s0", "sell", 130.94, 0.34), ord("s1", "sell", 131.94, 0.1), ord("s2", "sell", 132.29, 0.1));
+    const ladder = bids.map((price, i) => ord(`b${i}`, "buy", price, 0.2, { holdUntilFill: false }));
+    ladder.push(
+      ord("s0", "sell", 130.94, 0.34, { holdUntilFill: false }),
+      ord("s1", "sell", 131.94, 0.1, { holdUntilFill: false }),
+      ord("s2", "sell", 132.29, 0.1, { holdUntilFill: false }),
+    );
     step(s, { now: 5_000, mark: 129.67, live: live(129.67, []) });
     assert.equal(s.impulse, "buy");
     step(s, { now: 8_000, mark: 129.67, live: live(129.67, ladder) });
     const buys = s.orders.filter((o) => o.mine !== false && o.side === "buy");
     const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
-    assert.ok(buys.length <= 1, `hot buys ${buys.map((o) => o.price).join(",")}`);
-    assert.ok(sells.length <= 1, `hot sells ${sells.map((o) => o.price).join(",")}`);
+    assert.equal(buys.length, 0, `hot buys ${buys.map((o) => o.price).join(",")}`);
+    assert.equal(sells.length, 0, `hot sells ${sells.map((o) => o.price).join(",")}`);
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy" && a.price < 127));
     const dip = roundPrice(129.67 * (1 - 0.003), ANT.priceDecimals);
     const resting = s.orders.filter((o) => !o.id.startsWith("pending:"));
@@ -2463,7 +2507,7 @@ describe("proximity leftovers", () => {
     assert.equal(s.impulse, "buy");
     assert.ok(!s.actions.some((a) => a.type === "place"), "the rip places nothing");
     step(s, { now: 20_000, mark: 129.53, live: live(129.53, ladder) });
-    assert.equal(s.impulse, "none", "two rungs off 131.60 is the cool");
+    assert.equal(s.impulse, "sell", "past the trigger this pullback switches and places the sell now");
     const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
     const buys = s.orders.filter((o) => o.mine !== false && o.side === "buy");
     assert.equal(sells.length, 1, `sells ${sells.map((o) => o.price).join(",")}`);
@@ -2499,9 +2543,9 @@ describe("proximity leftovers", () => {
         positionNotional: 700,
         orders: [
           ord("lvl", "buy", lv.buy, 0.07, { holdUntilFill: false }),
-          ord("near", "buy", near, 0.07),
-          ord("beside", "buy", beside, 0.07),
-          ord("far", "buy", far, 0.07),
+          ord("near", "buy", near, 0.07, { holdUntilFill: false }),
+          ord("beside", "buy", beside, 0.07, { holdUntilFill: false }),
+          ord("far", "buy", far, 0.07, { holdUntilFill: false }),
           ord("manual", "buy", 345, 1, { mine: false, holdUntilFill: false, notional: 345 }),
         ],
       }),
@@ -2534,9 +2578,9 @@ describe("proximity leftovers", () => {
         positionNotional: 2800,
         orders: [
           ord("ask-lvl", "sell", lv.sell, 0.18, { holdUntilFill: false }),
-          ord("ask-bunch", "sell", bunch, 0.4),
-          ord("ask-junk", "sell", junk, 0.18),
-          ord("ask-probe", "sell", probe, 0.18, { impulseProbe: true }),
+          ord("ask-bunch", "sell", bunch, 0.4, { holdUntilFill: false }),
+          ord("ask-junk", "sell", junk, 0.18, { holdUntilFill: false }),
+          ord("ask-probe", "sell", probe, 0.18, { impulseProbe: true, holdUntilFill: false }),
         ],
       }),
     });

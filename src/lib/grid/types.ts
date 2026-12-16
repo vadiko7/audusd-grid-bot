@@ -37,7 +37,7 @@ export type OpenHold = {
   qty: number;
   reduceOnly?: boolean;
   triedAt?: number;
-  /** Bot cancelled it. After the cool: bigger order if price went past it, otherwise the same limit. */
+  /** Bot cancelled it on an impulse. Cool, switch, or a pending expiry puts the size back. */
   parked?: boolean;
 };
 
@@ -164,8 +164,12 @@ export type EngineState = {
   cancelledIds: string[];
   impulseJustCooled: boolean;
   impulseCooledFrom: Impulse | null;
-  /** Set on a cool whose retrace is already a full opposite impulse. Armed after the cool bunch, no second bunch. */
+  /** Unused. A switch places its own bunch; a cool does not arm the other leg. */
   impulseArmNext: "buy" | "sell" | null;
+  /** This step entered a new impulse from flat. Park bunches; do not place. */
+  impulseStarted: boolean;
+  /** This step flipped a hot leg. Place one bunch now; do not park it. */
+  impulseSwitched: boolean;
   /** Extreme of the leg that just cooled. Origin of the opposite impulse. */
   impulseTurn: number | null;
   /** lastFill (or mark) when the current impulse started. */

@@ -97,6 +97,7 @@ type SavedSettings = {
       positionSize?: number;
       positionEntry?: number;
       positionSeen?: boolean;
+      armed?: boolean;
     }
   >;
   orderNotional?: number;
@@ -242,7 +243,7 @@ function adoptOrders(book: Book, liveOrders: GridOrder[]) {
       [1, 2, 3, book.market.harvestSellFrac ?? 0.25, book.market.reloadSellFrac ?? 0.9],
       book.market.minQuoteNotional ?? 13,
     );
-    if (ids.has(o.id) || isLoggedOrder(book, o.id)) {
+    if (ids.has(o.id) || isLoggedOrder(book, o.id) || (o.clientOrderIndex != null && clients.has(o.clientOrderIndex))) {
       claimOwned(book, o, ids, clients, skip, liveByClient, now);
       continue;
     }
@@ -334,6 +335,7 @@ function saveSettings(book: {
     positionSize: book.engine.positionTracked ? book.engine.position.size : undefined,
     positionEntry: book.engine.positionTracked ? book.engine.position.entry : undefined,
     positionSeen: book.engine.positionTracked || undefined,
+    armed: book.engine.config.armed,
   };
   writeFileSync(SETTINGS_PATH, `${JSON.stringify({ ...prev, markets }, null, 2)}\n`);
 }
@@ -561,11 +563,6 @@ async function executeActions(book: Book, actions: EngineAction[]) {
     if (action.type !== "cancel") continue;
     if (action.orderId.startsWith("pending:")) continue;
     if (book.giveUp.has(action.orderId)) continue;
-    const logged = isLoggedOrder(book, action.orderId);
-    if (!logged && (book.manuals.some((o) => o.id === action.orderId) || isSkipped(book.owned, action.orderId) || !isMine(book.owned, { id: action.orderId }))) {
-      log(`${m.symbol} skip cancel ${action.orderId} — not a bot order`);
-      continue;
-    }
     const result = await cancelViaPython(m.marketId, action.orderId);
     if (result === "ok") {
       log(`${m.symbol} tx cancel ${action.side} ${action.price.toFixed(m.priceDecimals)} ${action.orderId}`);
@@ -1098,6 +1095,7 @@ const server = http.createServer((req, res) => {
       if (url.pathname === "/arm") setArmed(b.engine, true);
       if (url.pathname === "/disarm") setArmed(b.engine, false);
       if (url.pathname === "/flatten") flattenAtMark(b.engine);
+      saveSettings(b);
       log(`http ${url.pathname.slice(1)} ${b.market.symbol}`);
     }
     drainAndSend();
@@ -1207,6 +1205,15 @@ async function main() {
           `${book.market.symbol} live equity $${book.engine.accountEquity?.toFixed(2)} pos ${book.engine.position.size} mark ${book.mark} remaining $${remainingCapacity(book.engine).toFixed(0)} foreignMargin $${book.engine.foreignMargin.toFixed(2)}`,
         );
         if (WANT_ARM) setArmed(book.engine, true);
+        const savedArmed = saved.markets?.[book.market.symbol]?.armed;
+        const openRows = book.engine.orderLog.some((r) => r.status === "open" && r.symbol === book.market.symbol);
+        const crowded = (["buy", "sell"] as const).some(
+          (side) => book.engine.orders.filter((o) => o.mine !== false && o.side === side && !o.id.startsWith("pending:")).length > 1,
+        );
+        if ((WANT_ARM || savedArmed === true || (savedArmed !== false && (openRows || crowded))) && !book.engine.config.armed) {
+          setArmed(book.engine, true);
+        }
+        saveSettings(book);
         if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked) saveSettings(book);
         for (const l of book.engine.logs.slice(-8)) {
           if (

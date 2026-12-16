@@ -1874,6 +1874,7 @@ export function setArmed(state: EngineState, armed: boolean): EngineState {
     pushLog(state, "info", "armed — restore ±1 around last fill");
     if (state.accountSource === "live") {
       cleanInvalid(state);
+      if (isAccumulate(state)) keepOnePerSide(state);
       maintainPair(state, "arm restore ±1");
     }
   } else {

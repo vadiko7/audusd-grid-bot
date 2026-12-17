@@ -187,7 +187,7 @@ export type EngineState = {
   campaignBunched: boolean;
   /** While flat impulse: measure the next leg from here instead of the stale last fill. */
   impulseAnchor: number | null;
-  /** Start of the current one-level box. A stall cool needs this to age. */
+  /** Clock anchor: the extreme this stall started from. A full new level starts it again. */
   stallSince: number | null;
   stallHigh: number | null;
   stallLow: number | null;

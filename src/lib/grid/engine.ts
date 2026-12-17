@@ -1684,8 +1684,9 @@ function rememberCampaign(state: EngineState, side: "buy" | "sell", freshOrigin:
 
 function seedStall(state: EngineState) {
   state.stallSince = state.now;
-  state.stallHigh = state.mark;
-  state.stallLow = state.mark;
+  const ref = state.impulseExtreme != null && state.impulseExtreme > 0 ? state.impulseExtreme : state.mark;
+  state.stallHigh = ref;
+  state.stallLow = ref;
 }
 
 function resetStall(state: EngineState) {
@@ -1723,33 +1724,32 @@ function acceptExtreme(state: EngineState): boolean {
   return false;
 }
 
-/** True when the one-level box has sat still for this book's stall. A poke inside the noise does not restart it. */
+/** True when price has stayed within ±1 level of this clock's extreme for the book's stall.
+ *  A smaller new extreme does not restart it. One full new level is restarted by the caller. */
 function noteStall(state: EngineState): boolean {
-  const spacing = state.spacingPct;
-  const noise = spacing * 0.25;
-  if (
-    state.stallSince == null ||
-    !(state.stallHigh != null && state.stallHigh > 0) ||
-    !(state.stallLow != null && state.stallLow > 0)
-  ) {
+  if (state.stallSince == null || !(state.stallHigh != null && state.stallHigh > 0)) {
     seedStall(state);
     return false;
   }
-  const hi = Math.max(state.stallHigh, state.mark);
-  const lo = Math.min(state.stallLow, state.mark);
-  const span = lo > 0 ? ((hi - lo) / lo) * 100 : 0;
-  if (span <= spacing + 1e-9) {
-    state.stallHigh = hi;
-    state.stallLow = lo;
-  } else if (span > spacing + noise) {
-    seedStall(state);
-    return false;
-  }
-  const spanNow =
-    state.stallLow != null && state.stallLow > 0 && state.stallHigh != null
-      ? ((state.stallHigh - state.stallLow) / state.stallLow) * 100
-      : 0;
-  return state.now - state.stallSince >= state.config.market.coolStallMs && spanNow <= spacing + 1e-9;
+  const ref = state.stallHigh;
+  const pct = ((state.mark - ref) / ref) * 100;
+  const tickPct = (10 ** -state.config.market.priceDecimals) / ref * 100;
+  if (Math.abs(pct) > state.spacingPct + tickPct + 1e-9) return false;
+  return state.now - state.stallSince >= state.config.market.coolStallMs;
+}
+
+/** A new extreme one full level past the clock anchor starts the clock again. A smaller one does not. */
+function renewStallOnNewLevel(state: EngineState): boolean {
+  const ref = state.stallHigh;
+  const ext = state.impulseExtreme;
+  if (!(ref != null && ref > 0) || !(ext != null && ext > 0)) return false;
+  if (state.impulse !== "buy" && state.impulse !== "sell") return false;
+  const extPct = state.impulse === "buy" ? ((ext - ref) / ref) * 100 : ((ref - ext) / ref) * 100;
+  if (!(extPct > 0)) return false;
+  const tickPct = (10 ** -state.config.market.priceDecimals) / ext * 100;
+  if (extPct + tickPct + 1e-9 < state.spacingPct) return false;
+  seedStall(state);
+  return true;
 }
 
 function updateImpulse(state: EngineState, input: StepInput) {
@@ -1802,14 +1802,19 @@ function updateImpulse(state: EngineState, input: StepInput) {
     (resolved.impulse === "buy" || resolved.impulse === "sell") &&
     resolved.impulse === state.impulse
   ) {
-    const pushed = acceptExtreme(state);
+    acceptExtreme(state);
     const retrace = retraceOf(state, resolved.impulse);
     const ext = state.impulseExtreme ?? state.mark;
     const tickPct = ext > 0 ? (10 ** -state.config.market.priceDecimals) / ext * 100 : 0;
     const gaveLevel = retrace + tickPct + 1e-9 >= state.spacingPct;
     const flipped = retrace + tickPct + 1e-9 >= state.config.market.impulseTriggerPct;
-    if (pushed) seedStall(state);
-    else if (flipped) {
+    if (renewStallOnNewLevel(state)) {
+      pushLog(
+        state,
+        "impulse",
+        `stall clock restarted — extreme renewed by one level (${(state.impulseExtreme ?? state.mark).toFixed(state.config.market.priceDecimals)})`,
+      );
+    } else if (flipped) {
       switchTo = resolved.impulse === "buy" ? "sell" : "buy";
       resolved = { impulse: switchTo, deltaPct: resolved.deltaPct, retracePct: retrace };
     } else if (gaveLevel) {

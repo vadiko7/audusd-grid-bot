@@ -2555,6 +2555,62 @@ describe("proximity leftovers", () => {
     assert.ok(!s.actions.some((a) => a.type === "place"), "the next print at the same mark does not add a second order");
   });
 
+  it("a small new extreme does not restart the stall clock", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    s.lastFillPrice = 100;
+    s.lastFillAt = 1;
+    s.highestLvl = 100;
+    s.position = { size: 2, entry: 99 };
+    setArmed(s, true);
+    const live = (mark: number) =>
+      liveAccount({
+        equity: 10_000,
+        position: { size: 2, entry: 99 },
+        positionNotional: 2 * mark,
+        orders: [],
+      });
+    const up = roundPrice(100 * (1 + ANT.impulseTriggerPct / 100 + 0.001), ANT.priceDecimals);
+    step(s, { now: 10_000, mark: up, live: live(up) });
+    assert.equal(s.impulse, "buy");
+    const clock = s.stallSince;
+    const poke = roundPrice(up * (1 + 0.003), ANT.priceDecimals);
+    step(s, { now: 40_000, mark: poke, live: live(poke) });
+    assert.equal(s.impulse, "buy");
+    assert.equal(s.stallSince, clock, "0.30% is inside one level, so the clock stays");
+    assert.ok(!s.logs.some((l) => l.message.includes("stall clock restarted")));
+    step(s, { now: 10_000 + ANT.coolStallMs, mark: poke, live: live(poke) });
+    assert.equal(s.impulse, "none", "the original clock cools even after the small extreme");
+    assert.ok(s.logs.some((l) => l.message.includes("stall inside one level")));
+  });
+
+  it("a new extreme one full level restarts the stall clock", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    s.lastFillPrice = 100;
+    s.lastFillAt = 1;
+    s.highestLvl = 100;
+    s.position = { size: 2, entry: 99 };
+    setArmed(s, true);
+    const live = (mark: number) =>
+      liveAccount({
+        equity: 10_000,
+        position: { size: 2, entry: 99 },
+        positionNotional: 2 * mark,
+        orders: [],
+      });
+    const up = roundPrice(100 * (1 + ANT.impulseTriggerPct / 100 + 0.001), ANT.priceDecimals);
+    step(s, { now: 10_000, mark: up, live: live(up) });
+    const renewed = roundPrice(up * (1 + ANT.defaultSpacingPct / 100), ANT.priceDecimals);
+    step(s, { now: 20_000, mark: renewed, live: live(renewed) });
+    assert.equal(s.impulse, "buy", "one more level is still the same up leg");
+    assert.equal(s.stallSince, 20_000, "the clock starts again from the new extreme");
+    assert.ok(s.logs.some((l) => l.message.includes("stall clock restarted")));
+    step(s, { now: 10_000 + ANT.coolStallMs, mark: renewed, live: live(renewed) });
+    assert.equal(s.impulse, "buy", "the old clock does not cool");
+    step(s, { now: 20_000 + ANT.coolStallMs, mark: renewed, live: live(renewed) });
+    assert.equal(s.impulse, "none");
+    assert.ok(s.logs.some((l) => l.message.includes("stall inside one level")));
+  });
+
   it("ANT pullback from the high cancels the ladder and does not buy under the sell", () => {
     const s = createInitialState({ market: ANT, startingEquity: 10_000 });
     s.lastFillPrice = 122;

@@ -969,12 +969,23 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     return { reason: `flat — skip opposite (${state.config.market.prefer}-preferring)` };
   }
 
-  if (!opts.holdUntilFill && !opts.atMark) {
+  if (!opts.atMark) {
     if (side === "sell" && target <= state.mark) {
-      return { reason: `marketable sell ${target.toFixed(5)} ≤ mark ${state.mark.toFixed(5)}` };
+      return { reason: `sell ${target.toFixed(5)} is at or below the mark ${state.mark.toFixed(5)}` };
     }
     if (side === "buy" && target >= state.mark) {
-      return { reason: `marketable buy ${target.toFixed(5)} ≥ mark ${state.mark.toFixed(5)}` };
+      return { reason: `buy ${target.toFixed(5)} is at or above the mark ${state.mark.toFixed(5)}` };
+    }
+  }
+  if (acc) {
+    const crossed =
+      side === "sell"
+        ? state.orders.some((o) => isMineOrder(o) && o.side === "buy" && o.price > target + 1e-12)
+        : state.orders.some((o) => isMineOrder(o) && o.side === "sell" && o.price < target - 1e-12);
+    if (crossed) {
+      return {
+        reason: side === "sell" ? "sell is not above the buys" : "buy is not below the sells",
+      };
     }
   }
 
@@ -1482,7 +1493,7 @@ function cancelAll(state: EngineState, reason: string) {
 
 function dropOrder(state: EngineState, order: GridOrder, why: string) {
   if (!isMineOrder(order)) return;
-  const releaseHold = /disarm|flatten|proximity|left the mark|keep 2|slide|cool replace|switch replace|extra|sum/i.test(why);
+  const releaseHold = /disarm|flatten|proximity|left the mark|keep 2|slide|cool replace|switch replace|extra|sum|wrong side/i.test(why);
   if (isHoldOrder(order) && !releaseHold) {
     pushLog(state, "info", `hold ${order.side.toUpperCase()} ${order.price.toFixed(state.config.market.priceDecimals)} — leave until fill (${why})`);
     return;
@@ -2561,6 +2572,7 @@ function maybePlaceCapRelief(state: EngineState) {
       allowImpulse: true,
       holdUntilFill: true,
       allowUnderwater: true,
+      atMark: true,
     })
   ) {
     return;
@@ -2728,6 +2740,16 @@ function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: numbe
     if (reducing) qty = roundQty(Math.min(qty, Math.abs(state.position.size)), m.sizeDecimals);
     else qty = roundQty(qty, m.sizeDecimals);
     const price = roundPrice(ticket.price, m.priceDecimals);
+    const through =
+      (ticket.side === "sell" && price <= state.mark) || (ticket.side === "buy" && price >= state.mark);
+    if (through) {
+      pushLog(
+        state,
+        "impulse",
+        `unreached ${ticket.side.toUpperCase()} ${price.toFixed(m.priceDecimals)} not restored — it would sit on the wrong side of the mark`,
+      );
+      continue;
+    }
     if (!(qty > 0) || !meetsExchangeMins(state, qty, price)) {
       pushLog(state, "impulse", `unreached ${ticket.side.toUpperCase()} ${price.toFixed(m.priceDecimals)} not restored — below min`);
       continue;
@@ -2937,6 +2959,26 @@ function cleanPackExtras(state: EngineState) {
   );
 }
 
+function dropWrongSide(state: EngineState) {
+  if (!isAccumulate(state) || !(state.mark > 0)) return;
+  const m = state.config.market;
+  const buys = state.orders.filter((o) => isMineOrder(o) && o.side === "buy");
+  const sells = state.orders.filter((o) => isMineOrder(o) && o.side === "sell");
+  for (const order of [...state.orders]) {
+    if (!isMineOrder(order)) continue;
+    const sellUnderBuy = order.side === "sell" && buys.some((b) => b.price > order.price + 1e-12);
+    const buyOverSell = order.side === "buy" && sells.some((s) => s.price < order.price - 1e-12);
+    if (!sellUnderBuy && !buyOverSell) continue;
+    suppressPendingPlace(state, order);
+    dropOrder(
+      state,
+      order,
+      `wrong side — ${order.side} ${order.price.toFixed(m.priceDecimals)} crossed the other side`,
+    );
+    state.orders = state.orders.filter((o) => o.id !== order.id);
+  }
+}
+
 function settleWorking(state: EngineState) {
   if (!isAccumulate(state) || !state.config.armed || state.impulse !== "none") return;
   if (!(state.mark > 0) || !fillAnchor(state)) return;
@@ -3037,6 +3079,7 @@ function runArmedCycle(state: EngineState) {
   if (state.impulse !== "none") clearKnife(state);
   if (isAccumulate(state)) keepOnePerSide(state);
   if (isAccumulate(state)) cleanPackExtras(state);
+  if (isAccumulate(state)) dropWrongSide(state);
   if (state.impulse === "none") settleWorking(state);
 }
 

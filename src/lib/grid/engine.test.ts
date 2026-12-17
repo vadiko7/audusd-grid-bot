@@ -2216,6 +2216,68 @@ describe("SPCX accumulate", () => {
     assert.ok(sell);
     assert.equal(sell.price, lv.sell);
   });
+
+  it("underwater long with cap room buys up to 3 tickets at the market and closes them above", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.highestLvl = 150;
+    s.position = { size: 2, entry: 150 };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 140 });
+    assert.equal(s.impulse, "none");
+    const buy = s.orders.find((o) => o.side === "buy");
+    assert.ok(buy);
+    assert.ok(Math.abs(buy.price - 140) < 0.02, `buy at the market, not a level down: ${buy.price}`);
+    assert.ok(Math.abs(buy.notional - 75) < 2, `3 × $25, got ${buy.notional}`);
+    const sells = s.orders.filter((o) => o.side === "sell").sort((a, b) => a.price - b.price);
+    assert.equal(sells.length, 3, sells.map((o) => o.price).join(","));
+    let px = 140;
+    for (const sell of sells) {
+      px = upLevel(px, SPCX.defaultFactor, SPCX.priceDecimals);
+      assert.ok(Math.abs(sell.price - px) < 0.02, `${sell.price} vs ${px}`);
+      assert.ok(sell.price > 140);
+      assert.ok(Math.abs(sell.notional - 25) < 2, `full ticket close, got ${sell.notional}`);
+    }
+    step(s, { now: 3_000, mark: 140 });
+    assert.equal(s.orders.filter((o) => o.side === "sell").length, 3, "the three closes stay");
+    assert.equal(s.orders.filter((o) => o.side === "buy").length, 1);
+  });
+
+  it("a long already in plus keeps the small sell and does not buy 3 at the market", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.highestLvl = 140;
+    s.position = { size: 2, entry: 130 };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 140 });
+    assert.equal(s.plusPack, null);
+    const sell = s.orders.find((o) => o.side === "sell");
+    assert.ok(sell);
+    assert.ok(Math.abs(sell.notional - 13) < 2, `harvest floor $13, got ${sell?.notional}`);
+    assert.ok(!s.orders.some((o) => o.side === "buy" && Math.abs(o.price - 140) < 0.02));
+  });
+
+  it("one level back under the plus buy, while in plus and under the cap, returns to the $13 sell", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.highestLvl = 150;
+    s.position = { size: 2, entry: 150 };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 140 });
+    assert.ok(s.plusPack);
+    s.position.entry = 130;
+    s.highestLvl = 140;
+    step(s, { now: 4_000, mark: 139.2 });
+    assert.equal(s.plusPack, null);
+    assert.equal(s.impulse, "none");
+    const sell = s.orders.find((o) => o.side === "sell");
+    assert.ok(sell, "a small sell is back");
+    assert.ok(Math.abs(sell.notional - 13) < 2, `got ${sell?.notional}`);
+    assert.ok(!s.orders.some((o) => o.side === "buy" && Math.abs(o.notional - 75) < 2));
+  });
 });
 
 describe("portfolio sleeves", () => {

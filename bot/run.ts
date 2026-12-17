@@ -109,6 +109,9 @@ type SavedSettings = {
       impulseExtreme?: number;
       stallSince?: number;
       stallExtreme?: number;
+      plusBuy?: number;
+      plusTickets?: number;
+      plusSells?: number[];
       open_holds?: Array<{ side?: string; price?: number; qty?: number; reduceOnly?: boolean; parked?: boolean }>;
       reliefQty?: number;
       reliefBaseline?: number;
@@ -318,6 +321,7 @@ function saveSettings(book: {
     impulseExtreme: number | null;
     stallSince: number | null;
     stallHigh: number | null;
+    plusPack: { buyPrice: number; tickets: number; sellPrices: number[] } | null;
     openHolds: Array<{ side: string; price: number; qty: number; reduceOnly?: boolean; parked?: boolean }>;
     relief: { qty: number; baselinePos: number; price: number } | null;
     upProbe: boolean;
@@ -355,6 +359,9 @@ function saveSettings(book: {
     impulseExtreme: book.engine.impulseExtreme ?? undefined,
     stallSince: book.engine.stallSince ?? undefined,
     stallExtreme: book.engine.stallHigh ?? undefined,
+    plusBuy: book.engine.plusPack?.buyPrice,
+    plusTickets: book.engine.plusPack?.tickets,
+    plusSells: book.engine.plusPack?.sellPrices,
     open_holds: book.engine.openHolds.length
       ? book.engine.openHolds.map((t) => ({
           side: t.side,
@@ -465,6 +472,12 @@ function makeBook(market: MarketProfile): Book {
     engine.stallSince = stallSince;
     engine.stallHigh = stallExtreme;
     engine.stallLow = stallExtreme;
+  }
+  const plusBuy = Number(savedM?.plusBuy);
+  const plusTicketsN = Number(savedM?.plusTickets);
+  const plusSells = Array.isArray(savedM?.plusSells) ? savedM.plusSells.map(Number).filter((n) => n > 0) : [];
+  if (plusBuy > 0 && plusTicketsN > 0 && plusSells.length > 0) {
+    engine.plusPack = { buyPrice: plusBuy, tickets: plusTicketsN, sellPrices: plusSells };
   }
   if (Array.isArray(savedM?.open_holds)) {
     engine.openHolds = savedM.open_holds.flatMap((t) => {

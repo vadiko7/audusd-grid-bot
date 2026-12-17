@@ -746,7 +746,6 @@ function historyWouldHaveHit(state: EngineState, order: GridOrder): boolean {
   return state.markHistory.some((t) => t.t >= order.placedAt - 1 && wouldHaveHit(order, t.p, state.factor));
 }
 
-const CLOCK_MS = 30 * 60_000;
 const SOLD_RUNG_MS = 12 * 60 * 60 * 1000;
 const PENDING_MS = 45_000;
 const BUNCH_CAP_LEVELS = 8;
@@ -1970,7 +1969,7 @@ function noteStall(state: EngineState): boolean {
   const pct = ((state.mark - ref) / ref) * 100;
   const tickPct = (10 ** -state.config.market.priceDecimals) / ref * 100;
   if (Math.abs(pct) > state.spacingPct + tickPct + 1e-9) return false;
-  return state.now - state.stallSince >= CLOCK_MS;
+  return state.now - state.stallSince >= state.config.market.coolStallMs;
 }
 
 /** A new extreme one full level past the clock anchor starts the clock again. A smaller one does not. */
@@ -2091,7 +2090,7 @@ function updateImpulse(state: EngineState, input: StepInput) {
       const finished = state.impulse === "sell" ? "DOWN" : state.impulse === "buy" ? "UP" : "FLAT";
       const how =
         coolWhy === "stall"
-          ? `stall inside one level (30m, one ${state.spacingPct}% level)`
+          ? `stall inside one level (${state.config.market.coolStallMs >= 5 * 60_000 ? `${Math.round(state.config.market.coolStallMs / 60_000)}m` : `${Math.round(state.config.market.coolStallMs / 1000)}s`} book, one ${state.spacingPct}% level)`
           : `giveback ${resolved.retracePct.toFixed(3)}% — one level is ${state.spacingPct}%`;
       state.impulseJustCooled = true;
       state.impulseCooledFrom = state.impulse;
@@ -2767,6 +2766,56 @@ function cleanPackExtras(state: EngineState) {
   );
 }
 
+function settleWorking(state: EngineState) {
+  if (!isAccumulate(state) || !state.config.armed || state.impulse !== "none") return;
+  if (!(state.mark > 0) || !fillAnchor(state)) return;
+  if (state.plusPack && state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o))) return;
+  const missing = state.openHolds.find(
+    (t) => !t.parked && !state.orders.some((o) => o.side === t.side && sameRung(o.price, t.price, state.factor)),
+  );
+  if (missing) {
+    placeLimit(state, missing.side, missing.price, "missing bunch from last fill", {
+      qty: missing.qty,
+      reduceOnly: missing.reduceOnly,
+      allowExtra: true,
+      allowImpulse: true,
+      holdUntilFill: true,
+      allowStackedHold: true,
+      allowUnderwater: true,
+      ignoreJustFilled: true,
+    });
+    return;
+  }
+  const levels = validLevels(state);
+  const sellPx = liveSellTarget(state, levels.sell);
+  const keep = (o: GridOrder) =>
+    isHoldOrder(o) ||
+    isPlusPackOrder(state, o) ||
+    (o.side === "sell" && sameRung(o.price, sellPx, state.factor)) ||
+    (o.side === "buy" && sameRung(o.price, levels.buy, state.factor));
+  const leftovers = state.orders.filter((o) => isMineOrder(o) && !keep(o));
+  if (leftovers.length) {
+    for (const order of leftovers) {
+      suppressPendingPlace(state, order);
+      dropOrder(state, order, "leftover — new ±1");
+    }
+    const ids = new Set(leftovers.map((o) => o.id));
+    state.orders = state.orders.filter((o) => !ids.has(o.id));
+    pushLog(state, "clean", `leftover ${leftovers.length} — new ±1`);
+  }
+  const needSell =
+    !isFlat(state) &&
+    state.position.size > 0 &&
+    !state.orders.some((o) => isMineOrder(o) && o.side === "sell" && (sameRung(o.price, sellPx, state.factor) || isHoldOrder(o)));
+  const needBuy =
+    underBuyCap(state) &&
+    !upLegOpen(state) &&
+    !buyTooDeep(state, levels.buy) &&
+    !state.orders.some((o) => isMineOrder(o) && o.side === "buy" && (sameRung(o.price, levels.buy, state.factor) || isHoldOrder(o)));
+  if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true });
+  if (needBuy) placeLimit(state, "buy", levels.buy, "settle ±1");
+}
+
 function runArmedCycle(state: EngineState) {
   const started = state.impulseStarted;
   const switched = state.impulseSwitched;
@@ -2828,6 +2877,7 @@ function runArmedCycle(state: EngineState) {
   if (state.impulse !== "none") clearKnife(state);
   if (isAccumulate(state)) keepOnePerSide(state);
   if (isAccumulate(state)) cleanPackExtras(state);
+  if (state.impulse === "none") settleWorking(state);
 }
 
 export function step(state: EngineState, input: StepInput): EngineState {
@@ -2911,7 +2961,7 @@ export function snapshotPublic(state: EngineState) {
       (state.impulse === "buy" || state.impulse === "sell") && state.stallSince != null
         ? Math.max(0, state.now - state.stallSince)
         : (state.stallHeldMs ?? 0),
-    stallLimitMs: CLOCK_MS,
+    stallLimitMs: state.config.market.coolStallMs,
     stallExtreme:
       state.stallHigh != null && state.stallHigh > 0
         ? state.stallHigh

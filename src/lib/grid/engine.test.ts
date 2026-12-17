@@ -97,7 +97,8 @@ describe("geometry", () => {
       if (m.strategy !== "accumulate") continue;
       assert.equal(m.proximityMult, 1.25, m.symbol);
       assert.equal(m.proximityMinPct, m.proximityMult * m.defaultSpacingPct, m.symbol);
-      assert.equal(m.coolStallMs, 30 * 60_000, m.symbol);
+      const clock = m.symbol === "ETH" || m.symbol === "BTC" ? 90_000 : m.symbol === "XAU" ? 4 * 60_000 : 30 * 60_000;
+      assert.equal(m.coolStallMs, clock, m.symbol);
     }
   });
 });
@@ -2422,6 +2423,33 @@ describe("portfolio sleeves", () => {
     assert.ok(!s.orders.some((o) => o.side === "buy" && o.price < 360), "no stale bid four levels down");
   });
 
+  it("a missing bunch from the last fill is put back", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.lastFillSide = "buy";
+    s.impulseAnchor = 140;
+    s.position = { size: 1, entry: 130 };
+    s.openHolds = [{ side: "sell", price: 141.5, qty: 0.1, parked: false }];
+    setArmed(s, true);
+    step(s, { now: 5_000, mark: 140 });
+    assert.ok(s.orders.some((o) => o.side === "sell" && o.holdUntilFill && Math.abs(o.price - 141.5) < 0.02));
+  });
+
+  it("a leftover order is cancelled and the live ±1 is placed", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.lastFillSide = "buy";
+    s.impulseAnchor = 140;
+    s.position = { size: 1, entry: 130 };
+    s.orders = [{ id: "old", side: "sell", price: 200, qty: 0.1, notional: 20, placedAt: 1, mine: true }];
+    setArmed(s, true);
+    step(s, { now: 5_000, mark: 140 });
+    assert.ok(!s.orders.some((o) => o.id === "old"));
+    assert.ok(s.orders.some((o) => o.side === "sell" && o.price < 150));
+  });
+
   it("every asset uses the same ticket rule on its own spacing", () => {
     const px: Record<string, number> = {
       NATGAS: 3,
@@ -2763,7 +2791,7 @@ describe("proximity leftovers", () => {
     const shown = snapshotPublic(s);
     assert.ok(shown.stallExtreme && shown.stallExtreme > 0, "the last extreme stays on the block after the clock slows");
     assert.ok(shown.stallElapsedMs > 0);
-    assert.ok(s.logs.some((l) => l.message.includes("stall inside one level (30m, one")));
+    assert.ok(s.logs.some((l) => l.message.includes("stall inside one level (30m book")));
     assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
     const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
     assert.equal(sells.length, 1, `sells ${sells.map((o) => o.price).join(",")}`);

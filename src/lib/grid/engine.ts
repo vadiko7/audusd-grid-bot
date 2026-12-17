@@ -746,6 +746,7 @@ function historyWouldHaveHit(state: EngineState, order: GridOrder): boolean {
   return state.markHistory.some((t) => t.t >= order.placedAt - 1 && wouldHaveHit(order, t.p, state.factor));
 }
 
+const CLOCK_MS = 30 * 60_000;
 const SOLD_RUNG_MS = 12 * 60 * 60 * 1000;
 const PENDING_MS = 45_000;
 const BUNCH_CAP_LEVELS = 8;
@@ -1957,7 +1958,7 @@ function noteStall(state: EngineState): boolean {
   const pct = ((state.mark - ref) / ref) * 100;
   const tickPct = (10 ** -state.config.market.priceDecimals) / ref * 100;
   if (Math.abs(pct) > state.spacingPct + tickPct + 1e-9) return false;
-  return state.now - state.stallSince >= state.config.market.coolStallMs;
+  return state.now - state.stallSince >= CLOCK_MS;
 }
 
 /** A new extreme one full level past the clock anchor starts the clock again. A smaller one does not. */
@@ -2078,7 +2079,7 @@ function updateImpulse(state: EngineState, input: StepInput) {
       const finished = state.impulse === "sell" ? "DOWN" : state.impulse === "buy" ? "UP" : "FLAT";
       const how =
         coolWhy === "stall"
-          ? `stall inside one level (${(state.config.market.coolStallMs / 60_000).toFixed(0)}m book)`
+          ? `stall inside one level (30m, one ${state.spacingPct}% level)`
           : `giveback ${resolved.retracePct.toFixed(3)}% — one level is ${state.spacingPct}%`;
       state.impulseJustCooled = true;
       state.impulseCooledFrom = state.impulse;
@@ -2898,7 +2899,7 @@ export function snapshotPublic(state: EngineState) {
       (state.impulse === "buy" || state.impulse === "sell") && state.stallSince != null
         ? Math.max(0, state.now - state.stallSince)
         : (state.stallHeldMs ?? 0),
-    stallLimitMs: state.config.market.coolStallMs,
+    stallLimitMs: CLOCK_MS,
     stallExtreme:
       state.stallHigh != null && state.stallHigh > 0
         ? state.stallHigh

@@ -92,12 +92,12 @@ describe("geometry", () => {
     assert.equal(spx.sell, roundPrice(140 * 1.005 ** 1.1, 2));
   });
 
-  it("every book uses proximity = its multiple × spacing", () => {
+  it("every book uses the same proximity multiple of its own spacing", () => {
     for (const m of Object.values(MARKETS)) {
-      const mult = m.symbol === "ANT" ? 1.7 : 1.25;
-      assert.equal(m.proximityMult, mult, m.symbol);
+      if (m.strategy !== "accumulate") continue;
+      assert.equal(m.proximityMult, 1.25, m.symbol);
       assert.equal(m.proximityMinPct, m.proximityMult * m.defaultSpacingPct, m.symbol);
-      assert.equal(m.proximityMaxPct, m.proximityMinPct, m.symbol);
+      assert.equal(m.coolStallMs, 30 * 60_000, m.symbol);
     }
   });
 });
@@ -2405,14 +2405,50 @@ describe("portfolio sleeves", () => {
     assert.ok(s.logs.some((l) => l.message.includes("no buy under")));
   });
 
-  it("ANT uses 0.75% / 10x, impulse 1.05/0.30, proximity 1.275", () => {
+  it("every asset uses the same ticket rule on its own spacing", () => {
+    const px: Record<string, number> = {
+      NATGAS: 3,
+      SPCX: 140,
+      TSLA: 400,
+      ETH: 3000,
+      GEV: 600,
+      XAU: 2600,
+      BTC: 90_000,
+      ANT: 120,
+    };
+    for (const m of Object.values(MARKETS)) {
+      if (m.strategy !== "accumulate") continue;
+      const mark = px[m.symbol]!;
+      const s = createInitialState({ market: m, startingEquity: 100_000 });
+      s.lastFillPrice = mark;
+      s.lastFillAt = 1;
+      s.lastFillSide = "sell";
+      s.position = { size: (buyCapUsd(s) / mark) * 1.2, entry: mark * 1.2 };
+      setArmed(s, true);
+      step(s, { now: 2_000, mark });
+      assert.equal(s.spacingPct, m.defaultSpacingPct, m.symbol);
+      assert.equal(s.plusPack?.tickets, 3, m.symbol);
+      s.lastFillSide = "buy";
+      s.lastFillPrice = s.plusPack!.buyPrice;
+      s.lastFillAt = s.now;
+      s.plusPack!.filled = 0;
+      s.orders = s.orders.filter((o) => o.side !== "buy");
+      step(s, { now: 4_000, mark });
+      const sell = s.orders.find((o) => o.side === "sell");
+      assert.ok(sell, m.symbol);
+      const up = upLevel(s.plusPack!.buyPrice, m.defaultFactor, m.priceDecimals);
+      assert.ok(Math.abs(sell!.price - up) <= 10 ** -m.priceDecimals, `${m.symbol} sell ${sell!.price} wanted ${up}`);
+    }
+  });
+
+  it("ANT uses 0.75% / 10x, impulse 1.05/0.30, same 1.25 proximity", () => {
     assert.equal(ANT.marketId, 10902);
     assert.equal(ANT.maxLeverage, 10);
     assert.equal(ANT.orderNotional, 25);
     assert.equal(ANT.defaultSpacingPct, 0.75);
     assert.equal(ANT.impulseTriggerPct, 1.05);
     assert.equal(ANT.impulseCoolPct, 0.3);
-    assert.equal(ANT.proximityMinPct, 1.275);
+    assert.equal(ANT.proximityMinPct, 0.9375);
     assert.equal(ANT.minBaseAmount, 0.1);
     assert.equal(ANT.bandLow, 0.05);
     const p = 118.4;
@@ -2710,7 +2746,7 @@ describe("proximity leftovers", () => {
     const shown = snapshotPublic(s);
     assert.ok(shown.stallExtreme && shown.stallExtreme > 0, "the last extreme stays on the block after the clock slows");
     assert.ok(shown.stallElapsedMs > 0);
-    assert.ok(s.logs.some((l) => l.message.includes("stall inside one level (30m book)")));
+    assert.ok(s.logs.some((l) => l.message.includes("stall inside one level (30m, one")));
     assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
     const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
     assert.equal(sells.length, 1, `sells ${sells.map((o) => o.price).join(",")}`);

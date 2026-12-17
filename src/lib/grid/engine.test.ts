@@ -2423,17 +2423,25 @@ describe("portfolio sleeves", () => {
     assert.ok(!s.orders.some((o) => o.side === "buy" && o.price < 360), "no stale bid four levels down");
   });
 
-  it("a missing bunch from the last fill is put back", () => {
+  it("when one ±1 fills, the other is canceled and the new ±1 is placed", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
     s.lastFillSide = "buy";
     s.impulseAnchor = 140;
     s.position = { size: 1, entry: 130 };
-    s.openHolds = [{ side: "sell", price: 141.5, qty: 0.1, parked: false }];
+    s.orders = [
+      { id: "pair-buy", side: "buy", price: 139.3, qty: 0.18, notional: 25, placedAt: 1, mine: true },
+      { id: "pair-sell", side: "sell", price: 140.7, qty: 0.18, notional: 25, placedAt: 1, mine: true },
+      { id: "bunch", side: "buy", price: 138, qty: 0.2, notional: 28, placedAt: 1, mine: true, holdUntilFill: true },
+    ];
     setArmed(s, true);
-    step(s, { now: 5_000, mark: 140 });
-    assert.ok(s.orders.some((o) => o.side === "sell" && o.holdUntilFill && Math.abs(o.price - 141.5) < 0.02));
+    step(s, { now: 2_000, mark: 140 });
+    step(s, { now: 3_000, mark: 139.3 });
+    assert.ok(!s.orders.some((o) => o.id === "pair-sell"), "the unfilled ±1 is canceled");
+    assert.ok(s.orders.some((o) => o.id === "bunch"), "a bunch is not the leftover");
+    assert.ok(s.orders.some((o) => o.side === "sell" && !o.holdUntilFill), "a new sell is placed");
+    assert.ok(!s.orders.some((o) => o.side === "buy" && !o.holdUntilFill), "the buy bunch covers that side");
   });
 
   it("a leftover order is cancelled and the live ±1 is placed", () => {

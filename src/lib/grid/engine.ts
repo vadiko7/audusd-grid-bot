@@ -1855,41 +1855,40 @@ export function maintainPair(state: EngineState, why: string) {
 
 function postFillMissed(state: EngineState, fill: Fill) {
   const m = state.config.market;
-  const { sell: up, buy: down } = levelsFromAnchor(fill.price, m, state.factor);
-  const keep: GridOrder[] = [];
-  for (const order of state.orders) {
-    if (!isMineOrder(order)) {
-      keep.push(order);
-      continue;
-    }
-    if (isHoldOrder(order)) {
-      keep.push(order);
-      continue;
-    }
-    const belongs = sameRung(order.price, up, state.factor) || sameRung(order.price, down, state.factor);
-    if (belongs) keep.push(order);
-    else dropOrder(state, order, "old level after fill");
+  const { sell: up0, buy: down } = levelsFromAnchor(fill.price, m, state.factor);
+  const up = liveSellTarget(state, up0);
+  // The other ±1 did not fill. Cancel it. A bunch is not that leftover.
+  for (const order of [...state.orders]) {
+    if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
+    const stillTheLevel = sameRung(order.price, up, state.factor) || sameRung(order.price, down, state.factor);
+    if (stillTheLevel) continue;
+    suppressPendingPlace(state, order);
+    dropOrder(state, order, "±1 leftover — other side filled");
+    state.orders = state.orders.filter((o) => o.id !== order.id);
   }
-  state.orders = keep;
   if (isAccumulate(state)) {
     if (state.impulse === "buy") return;
     if (state.impulse !== "none") {
       pushLog(state, "impulse", `post-fill skip new buys until impulse cools (anchor ${fill.price.toFixed(m.priceDecimals)})`);
-      if (!isFlat(state) && !hasNear(state, up, "sell")) {
-        placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true });
+      if (!isFlat(state) && !hasNear(state, up, "sell", { rungOnly: true })) {
+        placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, rungOnly: true, allowStackedHold: true });
       }
       return;
     }
-    if (!isFlat(state) && !hasNear(state, up, "sell")) placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true });
-    if (underBuyCap(state) && !upLegOpen(state) && !buyTooDeep(state, down) && !hasNear(state, down, "buy")) placeLimit(state, "buy", down, "post-fill −1");
+    if (!isFlat(state) && !hasNear(state, up, "sell", { rungOnly: true })) {
+      placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, rungOnly: true, allowStackedHold: true });
+    }
+    if (underBuyCap(state) && !upLegOpen(state) && !buyTooDeep(state, down) && !hasNear(state, down, "buy", { rungOnly: true })) {
+      placeLimit(state, "buy", down, "post-fill −1", { rungOnly: true, allowStackedHold: true });
+    }
     return;
   }
   if (state.impulse !== "none") {
     pushLog(state, "impulse", `post-fill skip new ±1 until impulse cools (anchor ${fill.price.toFixed(m.priceDecimals)})`);
     return;
   }
-  if (!hasNear(state, up, "sell")) placeLimit(state, "sell", up, "post-fill +1");
-  if (!hasNear(state, down, "buy")) placeLimit(state, "buy", down, "post-fill −1");
+  if (!hasNear(state, up, "sell", { rungOnly: true })) placeLimit(state, "sell", up, "post-fill +1", { rungOnly: true });
+  if (!hasNear(state, down, "buy", { rungOnly: true })) placeLimit(state, "buy", down, "post-fill −1", { rungOnly: true });
 }
 
 function lockFixedSpacing(state: EngineState) {
@@ -2770,50 +2769,39 @@ function settleWorking(state: EngineState) {
   if (!isAccumulate(state) || !state.config.armed || state.impulse !== "none") return;
   if (!(state.mark > 0) || !fillAnchor(state)) return;
   if (state.plusPack && state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o))) return;
-  const missing = state.openHolds.find(
-    (t) => !t.parked && !state.orders.some((o) => o.side === t.side && sameRung(o.price, t.price, state.factor)),
-  );
-  if (missing) {
-    placeLimit(state, missing.side, missing.price, "missing bunch from last fill", {
-      qty: missing.qty,
-      reduceOnly: missing.reduceOnly,
-      allowExtra: true,
-      allowImpulse: true,
-      holdUntilFill: true,
-      allowStackedHold: true,
-      allowUnderwater: true,
-      ignoreJustFilled: true,
-    });
-    return;
-  }
   const levels = validLevels(state);
   const sellPx = liveSellTarget(state, levels.sell);
-  const keep = (o: GridOrder) =>
-    isHoldOrder(o) ||
-    isPlusPackOrder(state, o) ||
-    (o.side === "sell" && sameRung(o.price, sellPx, state.factor)) ||
-    (o.side === "buy" && sameRung(o.price, levels.buy, state.factor));
-  const leftovers = state.orders.filter((o) => isMineOrder(o) && !keep(o));
-  if (leftovers.length) {
-    for (const order of leftovers) {
+  // A leftover is the ±1 that did not fill. A bunch stays.
+  const leftover = (o: GridOrder) =>
+    isMineOrder(o) &&
+    !isHoldOrder(o) &&
+    !isPlusPackOrder(state, o) &&
+    !(o.side === "sell" && sameRung(o.price, sellPx, state.factor)) &&
+    !(o.side === "buy" && sameRung(o.price, levels.buy, state.factor));
+  const stale = state.orders.filter(leftover);
+  if (stale.length) {
+    for (const order of stale) {
       suppressPendingPlace(state, order);
-      dropOrder(state, order, "leftover — new ±1");
+      dropOrder(state, order, "±1 leftover — other side filled");
     }
-    const ids = new Set(leftovers.map((o) => o.id));
+    const ids = new Set(stale.map((o) => o.id));
     state.orders = state.orders.filter((o) => !ids.has(o.id));
-    pushLog(state, "clean", `leftover ${leftovers.length} — new ±1`);
   }
+  const sellHeld = state.orders.some((o) => isMineOrder(o) && o.side === "sell" && isHoldOrder(o));
+  const buyHeld = state.orders.some((o) => isMineOrder(o) && o.side === "buy" && isHoldOrder(o));
   const needSell =
+    !sellHeld &&
     !isFlat(state) &&
     state.position.size > 0 &&
-    !state.orders.some((o) => isMineOrder(o) && o.side === "sell" && (sameRung(o.price, sellPx, state.factor) || isHoldOrder(o)));
+    !state.orders.some((o) => isMineOrder(o) && o.side === "sell" && sameRung(o.price, sellPx, state.factor));
   const needBuy =
+    !buyHeld &&
     underBuyCap(state) &&
     !upLegOpen(state) &&
     !buyTooDeep(state, levels.buy) &&
-    !state.orders.some((o) => isMineOrder(o) && o.side === "buy" && (sameRung(o.price, levels.buy, state.factor) || isHoldOrder(o)));
-  if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true });
-  if (needBuy) placeLimit(state, "buy", levels.buy, "settle ±1");
+    !state.orders.some((o) => isMineOrder(o) && o.side === "buy" && sameRung(o.price, levels.buy, state.factor));
+  if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true, rungOnly: true, allowStackedHold: true });
+  if (needBuy) placeLimit(state, "buy", levels.buy, "settle ±1", { rungOnly: true, allowStackedHold: true });
 }
 
 function runArmedCycle(state: EngineState) {

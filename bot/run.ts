@@ -112,6 +112,7 @@ type SavedSettings = {
       plusBuy?: number;
       plusTickets?: number;
       plusSells?: number[];
+      plusOpenedAt?: number;
       open_holds?: Array<{ side?: string; price?: number; qty?: number; reduceOnly?: boolean; parked?: boolean }>;
       reliefQty?: number;
       reliefBaseline?: number;
@@ -321,7 +322,7 @@ function saveSettings(book: {
     impulseExtreme: number | null;
     stallSince: number | null;
     stallHigh: number | null;
-    plusPack: { buyPrice: number; tickets: number; sellPrices: number[] } | null;
+    plusPack: { buyPrice: number; tickets: number; sellPrices: number[]; openedAt: number } | null;
     openHolds: Array<{ side: string; price: number; qty: number; reduceOnly?: boolean; parked?: boolean }>;
     relief: { qty: number; baselinePos: number; price: number } | null;
     upProbe: boolean;
@@ -362,6 +363,7 @@ function saveSettings(book: {
     plusBuy: book.engine.plusPack?.buyPrice,
     plusTickets: book.engine.plusPack?.tickets,
     plusSells: book.engine.plusPack?.sellPrices,
+    plusOpenedAt: book.engine.plusPack?.openedAt,
     open_holds: book.engine.openHolds.length
       ? book.engine.openHolds.map((t) => ({
           side: t.side,
@@ -477,7 +479,12 @@ function makeBook(market: MarketProfile): Book {
   const plusTicketsN = Number(savedM?.plusTickets);
   const plusSells = Array.isArray(savedM?.plusSells) ? savedM.plusSells.map(Number).filter((n) => n > 0) : [];
   if (plusBuy > 0 && plusTicketsN > 0 && plusSells.length > 0) {
-    engine.plusPack = { buyPrice: plusBuy, tickets: plusTicketsN, sellPrices: plusSells };
+    engine.plusPack = {
+      buyPrice: plusBuy,
+      tickets: plusTicketsN,
+      sellPrices: plusSells,
+      openedAt: Number(savedM?.plusOpenedAt) > 0 ? Number(savedM?.plusOpenedAt) : 0,
+    };
   }
   if (Array.isArray(savedM?.open_holds)) {
     engine.openHolds = savedM.open_holds.flatMap((t) => {
@@ -542,6 +549,18 @@ async function refreshLive(book: Book) {
     book.lastManualSkip = skipped;
   }
   book.live = { ...acc, orders: tagged };
+}
+
+function notePortfolioUsed() {
+  let used = 0;
+  for (const book of books) {
+    const mark = book.mark > 0 ? book.mark : book.engine.mark;
+    if (book.engine.position.size > 0 && mark > 0) used += book.engine.position.size * mark;
+    for (const order of book.engine.orders) {
+      if (order.side === "buy" && order.mine !== false) used += order.notional;
+    }
+  }
+  for (const book of books) book.engine.portfolioUsedUsd = used;
 }
 
 function applySharedMargin() {
@@ -765,6 +784,7 @@ async function tick() {
       lastAccount = now;
       lastError = null;
     }
+    notePortfolioUsed();
     for (const book of books) {
       const markAge = book.markAt > 0 ? now - book.markAt : Number.POSITIVE_INFINITY;
       if (!(book.mark > 0) || markAge > 60_000) continue;
@@ -1271,6 +1291,7 @@ async function main() {
       }
       if (ready === 0) throw new Error("no book has a mark and an account yet");
       applySharedMargin();
+      notePortfolioUsed();
       for (const book of books) {
         if (!(book.mark > 0) || !book.live) {
           log(`${book.market.symbol} waiting for mark/account — other books still step`);

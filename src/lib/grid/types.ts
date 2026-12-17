@@ -194,8 +194,10 @@ export type EngineState = {
   /** One-ticket reduce-only sell placed because the buy cap blocked a dump buy. */
   relief: { qty: number; baselinePos: number; price: number } | null;
   /** Market buy of up to 3 tickets, plus the higher levels that close it in profit. */
-  plusPack: { buyPrice: number; tickets: number; sellPrices: number[] } | null;
+  plusPack: { buyPrice: number; tickets: number; sellPrices: number[]; openedAt: number } | null;
   foreignMargin: number;
+  /** Long notional of every book. 0 means this book only. Equity ×3 is the account cap. */
+  portfolioUsedUsd: number;
   cancelSentAt: Record<string, number>;
   unackedPosDelta: number;
   /** Accumulate: ratchet high-water fill. Never decreases. */

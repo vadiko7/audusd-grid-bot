@@ -209,6 +209,10 @@ export type EngineState = {
   foreignMargin: number;
   /** Long notional of every book. 0 means this book only. Equity ×3 is the account cap. */
   portfolioUsedUsd: number;
+  /** Real buy fills, in tickets. Not orders that are only resting. */
+  buyTickets: number;
+  /** Real fills of bunch buys, in tickets. */
+  bunchTickets: number;
   cancelSentAt: Record<string, number>;
   unackedPosDelta: number;
   /** Accumulate: ratchet high-water fill. Never decreases. */

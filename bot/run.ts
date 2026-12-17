@@ -376,6 +376,8 @@ function saveSettings(book: {
     plusBought: book.engine.plusPack?.bought || undefined,
     plusFilled: book.engine.plusPack?.filled || undefined,
     plusSold: book.engine.plusPack?.sold || undefined,
+    buyTickets: book.engine.buyTickets || undefined,
+    bunchTickets: book.engine.bunchTickets || undefined,
     open_holds: book.engine.openHolds.length
       ? book.engine.openHolds.map((t) => ({
           side: t.side,
@@ -505,6 +507,10 @@ function makeBook(market: MarketProfile): Book {
       sold: Number(savedM?.plusSold) > 0 ? Number(savedM.plusSold) : 0,
     };
   }
+  const buyTickets = Number(savedM?.buyTickets);
+  if (Number.isFinite(buyTickets) && buyTickets > 0) engine.buyTickets = buyTickets;
+  const bunchTickets = Number(savedM?.bunchTickets);
+  if (Number.isFinite(bunchTickets) && bunchTickets > 0) engine.bunchTickets = bunchTickets;
   if (Array.isArray(savedM?.open_holds)) {
     engine.openHolds = savedM.open_holds.flatMap((t) => {
       const price = Number(t?.price);
@@ -832,7 +838,7 @@ async function tick() {
         const clock = stallClockText(book.engine, now);
         const pack = plusStatus(book.engine);
         log(
-          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% ${clock} sleeve ${used.toFixed(0)}/${cap.toFixed(0)} total ${totalUsedUsd(book.engine).toFixed(0)}/${totalCapUsd(book.engine).toFixed(0)} pack ${pack} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
+          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% ${clock} sleeve ${used.toFixed(0)}/${cap.toFixed(0)} total ${totalUsedUsd(book.engine).toFixed(0)}/${totalCapUsd(book.engine).toFixed(0)} pack ${pack} buys ${book.engine.buyTickets.toFixed(1)} bunches ${book.engine.bunchTickets.toFixed(1)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
         );
       }
     }
@@ -1161,7 +1167,9 @@ function card(s){
     +" · "+(s.stallExtreme
       ? (s.impulse==="none"?"slowed ":"clock ")+dur(s.stallElapsedMs)+"/"+dur(s.stallLimitMs)+" · extreme <code>"+Number(s.stallExtreme).toFixed(d)+"</code>"
       : "clock off")
-    +" · pack <code>"+(s.plusTickets>0?("+"+s.plusTickets+" @ "+Number(s.plusPrice).toFixed(d)):esc(s.plusStatus||"off"))+"</code></p>"
+    +" · pack <code>"+(s.plusTickets>0?("+"+s.plusTickets+" @ "+Number(s.plusPrice).toFixed(d)+" filled "+Number(s.buyTickets||0).toFixed(1)):esc(s.plusStatus||"off"))+"</code>"
+    +" · buys <code>"+Number(s.buyTickets||0).toFixed(1)+"</code>"
+    +" · bunches <code>"+Number(s.bunchTickets||0).toFixed(1)+"</code></p>"
     +'<p><button data-cmd="/arm">Arm</button><button data-cmd="/disarm">Disarm</button><button data-cmd="/flatten">Flatten</button></p>'
     +'<p><label>$/lvl <input class="notional" type="number" min="10" max="10000" step="1" value="'+Number(s.orderNotional)+'"></label>'
     +'<button class="setNotional">Set</button></p>'

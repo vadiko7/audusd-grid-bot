@@ -121,6 +121,8 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     plusPack: null,
     foreignMargin: 0,
     portfolioUsedUsd: 0,
+    buyTickets: 0,
+    bunchTickets: 0,
     cancelSentAt: {},
     unackedPosDelta: 0,
     highestLvl: null,
@@ -398,7 +400,7 @@ function applyFill(state: EngineState, fill: Fill) {
   state.lastFillAt = fill.ts;
   state.impulseAnchor = null;
   if (isAccumulate(state)) ratchetHighest(state, fill.price, "fill");
-  notePackFill(state, fill);
+  noteRealBuy(state, fill, order ? isHoldOrder(order) : false);
   if (fill.side === "sell") rememberSoldRung(state, fill.price);
   pushLog(state, "fill", `fill ${fill.side.toUpperCase()} ${fill.price.toFixed(5)} × ${fill.qty.toFixed(1)}`, {
     side: fill.side,
@@ -546,6 +548,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
       ts: state.now,
     };
     state.fillsThisCycle.push(fill);
+    noteRealBuy(state, fill, isHoldOrder(cand));
     if (cand.side === "sell") rememberSoldRung(state, cand.price);
   }
   for (const o of vanished) {
@@ -563,6 +566,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
       ts: state.now,
     };
     state.fillsThisCycle.push(fill);
+    noteRealBuy(state, fill, isHoldOrder(o));
     if (o.side === "sell") rememberSoldRung(state, o.price);
   }
   if (state.fillsThisCycle.length) {
@@ -1651,6 +1655,16 @@ function notePackFill(state: EngineState, fill: Fill) {
     pack.sold += 1;
     pushLog(state, "info", `plus-pack sold ${pack.sold}/${Math.floor(pack.filled)} on ${m.symbol}`);
   }
+}
+
+function noteRealBuy(state: EngineState, fill: Fill, bunch: boolean) {
+  notePackFill(state, fill);
+  if (fill.side !== "buy") return;
+  const one = baseQty(fill.price, state.config.orderNotional, state.config.market.sizeDecimals);
+  if (!(one > 0)) return;
+  const got = fill.qty / one;
+  state.buyTickets += got;
+  if (bunch) state.bunchTickets += got;
 }
 
 function placePlusSells(state: EngineState) {
@@ -2849,7 +2863,7 @@ export function plusStatus(state: EngineState): string {
     return `${p.tickets} @ ${p.buyPrice} filled ${p.filled.toFixed(1)} sold ${p.sold}`;
   }
   if (!isAccumulate(state) || !(state.position.size > 0) || !(state.mark > 0)) return "off";
-  if (underBuyCap(state, state.config.orderNotional)) return "sleeve room";
+  if (underBuyCap(state, state.config.orderNotional)) return "grid";
   if (canSellInPlus(state)) return "can sell";
   if (plusTickets(state) < 1) return "total full";
   return "waiting";
@@ -2903,6 +2917,8 @@ export function snapshotPublic(state: EngineState) {
     plusTickets: state.plusPack?.tickets ?? 0,
     plusPrice: state.plusPack?.buyPrice ?? null,
     plusStatus: plusStatus(state),
+    buyTickets: state.buyTickets,
+    bunchTickets: state.bunchTickets,
     spacingPct: state.spacingPct,
     factor: state.factor,
     atrPct: state.atrPct,

@@ -1126,6 +1126,7 @@ a{color:#9db7d5}
 <div class="grid" id="books"></div>
 <script>
 function esc(s){return String(s).replace(/[&<>]/g,c=>c==="&"?"&#38;":c==="<"? "&#60;":"&#62;");}
+function dur(ms){const s=Math.max(0,Math.floor(Number(ms)/1000));return s>=60?Math.floor(s/60)+"m":s+"s";}
 function card(s){
   const d = Number(s.priceDecimals)|| (s.prefer==="long"?4:5);
   const q = Number(s.sizeDecimals)|| (s.prefer==="long"?2:1);
@@ -1147,6 +1148,11 @@ function card(s){
     +" · pos <code>"+Number(s.position.size).toFixed(q)+"</code>"
     +" · rem <code>$"+Number(s.remaining).toFixed(0)+"</code>"
     +" · $/lvl <code>"+Number(s.orderNotional).toFixed(0)+"</code>"+cap+"</p>"
+    +"<p>impulse <code>"+esc(s.impulse||"none")+"</code>"
+    +" · "+(s.stallExtreme
+      ? (s.impulse==="none"?"slowed ":"clock ")+dur(s.stallElapsedMs)+"/"+dur(s.stallLimitMs)+" · extreme <code>"+Number(s.stallExtreme).toFixed(d)+"</code>"
+      : "clock off")
+    +" · pack <code>"+(s.plusTickets>0?("+"+s.plusTickets+" @ "+Number(s.plusPrice).toFixed(d)):esc(s.plusStatus||"off"))+"</code></p>"
     +'<p><button data-cmd="/arm">Arm</button><button data-cmd="/disarm">Disarm</button><button data-cmd="/flatten">Flatten</button></p>'
     +'<p><label>$/lvl <input class="notional" type="number" min="10" max="10000" step="1" value="'+Number(s.orderNotional)+'"></label>'
     +'<button class="setNotional">Set</button></p>'
@@ -1269,7 +1275,7 @@ const server = http.createServer((req, res) => {
 
 async function main() {
   log(
-    `bot start acct ${creds.accountIndex} key ${creds.apiKeyIndex} markets=${books.map((b) => b.market.symbol).join(",")} arm_on_start=${WANT_ARM} env=${envFile ?? "process-env"}`,
+    `bot start acct ${creds.accountIndex} key ${creds.apiKeyIndex} markets=${books.map((b) => b.market.symbol).join(",")} arm_on_start=${WANT_ARM} env=${envFile ?? "process-env"} build=clock-on-cards`,
   );
   loadOrderCsv();
   for (const b of books) {

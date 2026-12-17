@@ -2286,6 +2286,17 @@ describe("SPCX accumulate", () => {
     step(s, { now: 2_000, mark: 120 });
     assert.equal(s.plusPack?.tickets, 3);
     assert.equal(s.orders.filter((o) => o.side === "buy").length, 1);
+    const bunch = {
+      id: "ant-bunch",
+      side: "buy" as const,
+      price: 110,
+      qty: 0.2,
+      notional: 22,
+      placedAt: 1,
+      mine: true,
+      holdUntilFill: true,
+    };
+    s.orders.push(bunch);
     s.orders.push({
       id: "ant-extra",
       side: "sell",
@@ -2294,10 +2305,11 @@ describe("SPCX accumulate", () => {
       notional: 26,
       placedAt: 1,
       mine: true,
-      holdUntilFill: true,
     });
     step(s, { now: 3_000, mark: 120 });
-    assert.ok(!s.orders.some((o) => o.id === "ant-extra"), "a second order is extra on ANT too");
+    assert.ok(s.orders.some((o) => o.id === "ant-bunch"), "the bunch stays");
+    assert.ok(!s.orders.some((o) => o.id === "ant-extra"), "a plain extra is cancelled");
+    assert.ok(s.orders.some((o) => o.side === "buy" && !o.holdUntilFill), "the ticket buy stays");
     s.lastFillSide = "buy";
     s.lastFillPrice = s.plusPack!.buyPrice;
     s.lastFillAt = s.now;

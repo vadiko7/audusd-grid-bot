@@ -1800,7 +1800,12 @@ export function maintainPair(state: EngineState, why: string) {
     const m = state.config.market;
     const levels = validLevels(state);
     syncPlusPack(state);
-    if (state.plusPack) return;
+    if (state.plusPack) {
+      const ticketLive = state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o));
+      const bunchLive = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o));
+      if (ticketLive || bunchLive) return;
+      releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
+    }
     if (state.impulse !== "none") return;
     if (state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe)) return;
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
@@ -2721,25 +2726,16 @@ function clearKnife(state: EngineState) {
 function cleanPackExtras(state: EngineState) {
   const pack = state.plusPack;
   if (!isAccumulate(state) || !pack || !(state.mark > 0)) return;
-  const bunchKept = { buy: false, sell: false };
-  const packKept = { buy: false, sell: false };
+  const packLive = state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o));
+  if (!packLive) return;
   const drop: GridOrder[] = [];
-  const ranked = state.orders.slice().sort((a, b) => {
-    const da = Math.abs(stepsAway(a.price, state.mark, state.factor) - 1);
-    const db = Math.abs(stepsAway(b.price, state.mark, state.factor) - 1);
-    return da - db;
-  });
-  for (const order of ranked) {
+  const packKept = { buy: false, sell: false };
+  for (const order of state.orders) {
     if (!isMineOrder(order)) continue;
+    if (isHoldOrder(order)) continue;
     if (isPlusPackOrder(state, order)) {
       if (packKept[order.side]) drop.push(order);
       else packKept[order.side] = true;
-      continue;
-    }
-    const steps = stepsAway(order.price, state.mark, state.factor);
-    const bunch = isHoldOrder(order) && steps >= 0.6 && steps <= 1.5;
-    if (bunch && !bunchKept[order.side]) {
-      bunchKept[order.side] = true;
       continue;
     }
     drop.push(order);
@@ -2751,15 +2747,10 @@ function cleanPackExtras(state: EngineState) {
   }
   const ids = new Set(drop.map((o) => o.id));
   state.orders = state.orders.filter((o) => !ids.has(o.id));
-  const live = new Set(state.orders.map((o) => o.id));
-  state.holdIds = state.holdIds.filter((id) => live.has(id));
-  state.openHolds = state.openHolds.filter(
-    (t) => t.parked || state.orders.some((o) => o.side === t.side && sameRung(o.price, t.price, state.factor)),
-  );
   pushLog(
     state,
     "clean",
-    `extras ${drop.length} on ${state.config.market.symbol} — real buys ${pack.filled.toFixed(1)}/${pack.tickets} sold ${pack.sold} bunches ${bunchKept.buy ? 1 : 0}+${bunchKept.sell ? 1 : 0}`,
+    `extras ${drop.length} on ${state.config.market.symbol} — ticket stays, bunches stay`,
   );
 }
 

@@ -809,6 +809,16 @@ function soldRungRecently(state: EngineState, price: number): boolean {
 /** The ±1 buy, or one level under the mark when the old bid is more than two levels down. */
 function liveBuyTarget(state: EngineState, start: number): number {
   if (!(state.mark > 0) || !buyTooDeep(state, start)) return start;
+  const resting = state.orders.find(
+    (o) =>
+      isMineOrder(o) &&
+      o.side === "buy" &&
+      !isHoldOrder(o) &&
+      !isPlusPackOrder(state, o) &&
+      o.price < state.mark &&
+      stepsAway(o.price, state.mark, state.factor) <= 1.25,
+  );
+  if (resting) return resting.price;
   return downLevel(state.mark, state.factor, state.config.market.priceDecimals);
 }
 function liveSellTarget(state: EngineState, start: number): number {
@@ -1205,6 +1215,18 @@ export function restoreOrderLog(state: EngineState, records: OrderRecord[]): num
 function placeLimit(state: EngineState, side: Side, target: number, why: string, opts: PlaceOpts = {}): boolean {
   const m = state.config.market;
   const price = roundPrice(target, m.priceDecimals);
+  if (isAccumulate(state) && !opts.holdUntilFill && !opts.escapeCap && fillAnchor(state)) {
+    const allowed = accumulateTargets(state);
+    const onTarget = allowed.some((t) => t.side === side && sameRung(t.price, price, state.factor));
+    if (!onTarget) {
+      pushLog(
+        state,
+        "gate",
+        `gate ${side.toUpperCase()} ${price.toFixed(m.priceDecimals)} — not in allowed set (${allowed.map((t) => `${t.side[0]}${t.price.toFixed(m.priceDecimals)}`).join(" ") || "none"})`,
+      );
+      return false;
+    }
+  }
   const fail = gateCandidate(state, side, price, opts);
   if (fail) {
     if (fail.reason !== "disarmed" && fail.reason !== "no live account") {
@@ -1743,6 +1765,7 @@ function placePlusSells(state: EngineState) {
     allowExtra: true,
     allowStackedHold: true,
     allowImpulse: true,
+    escapeCap: true,
   });
 }
 

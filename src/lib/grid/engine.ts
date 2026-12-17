@@ -1215,7 +1215,10 @@ export function restoreOrderLog(state: EngineState, records: OrderRecord[]): num
 function placeLimit(state: EngineState, side: Side, target: number, why: string, opts: PlaceOpts = {}): boolean {
   const m = state.config.market;
   const price = roundPrice(target, m.priceDecimals);
-  if (isAccumulate(state) && !opts.holdUntilFill && !opts.escapeCap && fillAnchor(state)) {
+  const freshBunch =
+    opts.holdUntilFill === true &&
+    /impulse-cool bunch|impulse-switch bunch|restore unreached|cap-relief|one lvl bunch|recuperate/.test(why);
+  if (isAccumulate(state) && !freshBunch && !opts.escapeCap && fillAnchor(state)) {
     const allowed = accumulateTargets(state);
     const onTarget = allowed.some((t) => t.side === side && sameRung(t.price, price, state.factor));
     if (!onTarget) {
@@ -1430,16 +1433,18 @@ function reopenMissingHolds(state: EngineState) {
     if (resting || ticket.parked) continue;
     if (state.now - (ticket.triedAt ?? 0) < 20_000) continue;
     ticket.triedAt = state.now;
-    placeLimit(state, ticket.side, ticket.price, "reopen impulse until fill", {
+    const placed = placeLimit(state, ticket.side, ticket.price, "reopen impulse until fill", {
       qty: ticket.qty,
       reduceOnly: ticket.reduceOnly,
       allowExtra: true,
       allowImpulse: true,
       holdUntilFill: true,
       allowStackedHold: true,
-      allowUnderwater: true,
       ignoreJustFilled: true,
     });
+    if (!placed) {
+      state.openHolds = state.openHolds.filter((t) => t !== ticket);
+    }
   }
 }
 

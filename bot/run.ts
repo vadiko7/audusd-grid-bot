@@ -57,6 +57,21 @@ function log(message: string) {
   process.stdout.write(`${new Date().toISOString()} ${message}\n`);
 }
 
+function fmtDur(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s >= 60) return `${Math.floor(s / 60)}m`;
+  return `${s}s`;
+}
+
+function stallClockText(engine: EngineState, now: number): string {
+  const limit = engine.config.market.coolStallMs;
+  const hot = engine.impulse === "buy" || engine.impulse === "sell";
+  if (!hot || engine.stallSince == null || !(engine.stallHigh != null && engine.stallHigh > 0)) return "clock off";
+  const elapsed = Math.max(0, now - engine.stallSince);
+  const px = engine.stallHigh.toFixed(engine.config.market.priceDecimals);
+  return `clock ${fmtDur(elapsed)}/${fmtDur(limit)} extreme ${px}`;
+}
+
 const envFile = loadDotEnv();
 const ROOT = path.join(path.dirname(new URL(import.meta.url).pathname), "..");
 const SETTINGS_PATH = path.join(ROOT, "data/settings.json");
@@ -89,6 +104,11 @@ type SavedSettings = {
       campaignOrigin?: number;
       campaignSide?: string;
       campaignBunched?: boolean;
+      impulse?: string;
+      impulseOrigin?: number;
+      impulseExtreme?: number;
+      stallSince?: number;
+      stallExtreme?: number;
       open_holds?: Array<{ side?: string; price?: number; qty?: number; reduceOnly?: boolean; parked?: boolean }>;
       reliefQty?: number;
       reliefBaseline?: number;
@@ -293,6 +313,11 @@ function saveSettings(book: {
     campaignOrigin: number | null;
     campaignSide: string | null;
     campaignBunched: boolean;
+    impulse: string;
+    impulseOrigin: number | null;
+    impulseExtreme: number | null;
+    stallSince: number | null;
+    stallHigh: number | null;
     openHolds: Array<{ side: string; price: number; qty: number; reduceOnly?: boolean; parked?: boolean }>;
     relief: { qty: number; baselinePos: number; price: number } | null;
     upProbe: boolean;
@@ -325,6 +350,11 @@ function saveSettings(book: {
     campaignOrigin: book.engine.campaignOrigin ?? undefined,
     campaignSide: book.engine.campaignSide ?? undefined,
     campaignBunched: book.engine.campaignBunched || undefined,
+    impulse: book.engine.impulse !== "none" ? book.engine.impulse : undefined,
+    impulseOrigin: book.engine.impulseOrigin ?? undefined,
+    impulseExtreme: book.engine.impulseExtreme ?? undefined,
+    stallSince: book.engine.stallSince ?? undefined,
+    stallExtreme: book.engine.stallHigh ?? undefined,
     open_holds: book.engine.openHolds.length
       ? book.engine.openHolds.map((t) => ({
           side: t.side,
@@ -423,6 +453,18 @@ function makeBook(market: MarketProfile): Book {
   }
   if (savedM?.campaignBunched || ((savedM?.holdOrderIds?.length ?? 0) > 0 && engine.campaignSide)) {
     engine.campaignBunched = true;
+  }
+  if (savedM?.impulse === "buy" || savedM?.impulse === "sell") engine.impulse = savedM.impulse;
+  const impulseOrigin = Number(savedM?.impulseOrigin);
+  if (Number.isFinite(impulseOrigin) && impulseOrigin > 0) engine.impulseOrigin = impulseOrigin;
+  const impulseExtreme = Number(savedM?.impulseExtreme);
+  if (Number.isFinite(impulseExtreme) && impulseExtreme > 0) engine.impulseExtreme = impulseExtreme;
+  const stallSince = Number(savedM?.stallSince);
+  const stallExtreme = Number(savedM?.stallExtreme);
+  if (Number.isFinite(stallSince) && stallSince > 0 && Number.isFinite(stallExtreme) && stallExtreme > 0) {
+    engine.stallSince = stallSince;
+    engine.stallHigh = stallExtreme;
+    engine.stallLow = stallExtreme;
   }
   if (Array.isArray(savedM?.open_holds)) {
     engine.openHolds = savedM.open_holds.flatMap((t) => {
@@ -735,8 +777,9 @@ async function tick() {
         const age = book.markAt > 0 ? Math.round((now - book.markAt) / 1000) : -1;
         const cap = buyCapUsd(book.engine);
         const used = buyUsedUsd(book.engine);
+        const clock = stallClockText(book.engine, now);
         log(
-          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% cap ${used.toFixed(0)}/${cap.toFixed(0)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
+          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% ${clock} cap ${used.toFixed(0)}/${cap.toFixed(0)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
         );
       }
     }

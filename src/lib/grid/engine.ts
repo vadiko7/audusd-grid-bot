@@ -2627,6 +2627,12 @@ export function snapshotPublic(state: EngineState) {
     pauseNewOpens: state.pauseNewOpens,
     impulse: state.impulse,
     impulseDeltaPct: state.impulseDeltaPct,
+    stallElapsedMs:
+      (state.impulse === "buy" || state.impulse === "sell") && state.stallSince != null
+        ? Math.max(0, state.now - state.stallSince)
+        : 0,
+    stallLimitMs: state.config.market.coolStallMs,
+    stallExtreme: state.stallHigh != null && state.stallHigh > 0 ? state.stallHigh : null,
     spacingPct: state.spacingPct,
     factor: state.factor,
     atrPct: state.atrPct,

@@ -2427,7 +2427,51 @@ describe("portfolio sleeves", () => {
     const sell = s.orders.find((o) => o.side === "sell");
     assert.ok(sell, "the book is not left empty");
     assert.ok(sell!.price > 368.51, `sell should sit above the mark, got ${sell?.price}`);
-    assert.ok(!s.orders.some((o) => o.side === "buy" && o.price < 360), "no stale bid four levels down");
+    const sellPx = sell!.price;
+    step(s, { now: 8_000, mark: 368.51 });
+    assert.ok(
+      s.orders.some((o) => o.side === "sell" && Math.abs(o.price - sellPx) < 0.05),
+      "the sell above the mark stays",
+    );
+  });
+
+  it("an unfilled 3-ticket buy moves to the new mark after 30 minutes down", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.lastFillSide = "sell";
+    s.impulseAnchor = 130;
+    s.position = { size: 40, entry: 200 };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 140 });
+    const first = s.orders.find((o) => o.side === "buy");
+    assert.ok(first && Math.abs(first.price - 140) < 0.05);
+    step(s, { now: 2_000 + 31 * 60_000, mark: 130 });
+    const buy = s.orders.find((o) => o.side === "buy" && !o.holdUntilFill);
+    assert.ok(buy && Math.abs(buy.price - 130) < 0.05, `buy should follow the mark, got ${buy?.price}`);
+    assert.ok(s.logs.some((l) => l.message.includes("unfilled 30m")));
+  });
+
+  it("after the first ticket sell, ±1 runs until the other levels are gone", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.lastFillSide = "sell";
+    s.impulseAnchor = 140;
+    s.position = { size: 40, entry: 200 };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 140 });
+    assert.equal(s.plusPack?.tickets, 3);
+    s.plusPack!.bought = true;
+    s.plusPack!.filled = 3;
+    s.plusPack!.sold = 1;
+    s.lastFillSide = "sell";
+    s.lastFillPrice = s.plusPack!.sellPrices[0]!;
+    s.lastFillAt = s.now;
+    s.orders = s.orders.filter((o) => o.side !== "buy");
+    step(s, { now: 4_000, mark: 140 });
+    assert.ok(s.plusPack && s.plusPack.sold < s.plusPack.tickets, "the other ticket levels are still open");
+    assert.ok(s.orders.some((o) => o.side === "sell"), "a sell is working");
   });
 
   it("when one ±1 fills, the other is canceled and the new ±1 is placed", () => {

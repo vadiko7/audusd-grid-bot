@@ -1430,7 +1430,7 @@ function accumulateTargets(state: EngineState): { side: Side; price: number }[] 
   const out: { side: Side; price: number }[] = [];
   if (state.impulse !== "buy") out.push({ side: "buy", price: levels.buy });
   if (!isFlat(state) && state.position.size > 0) {
-    out.push({ side: "sell", price: levels.sell });
+    out.push({ side: "sell", price: liveSellTarget(state, levels.sell) });
   }
   return out;
 }
@@ -1717,6 +1717,37 @@ function syncPlusPack(state: EngineState): void {
     return;
   }
   if (pack) {
+    if (!pack.bought && pack.openedAt > 0 && state.now - pack.openedAt >= 30 * 60_000 && state.mark < pack.buyPrice) {
+      for (const order of [...state.orders]) {
+        if (!isPlusPackOrder(state, order)) continue;
+        dropOrder(state, order, "ticket 30m — new mark");
+      }
+      state.orders = state.orders.filter((o) => !isPlusPackOrder(state, o));
+      const m = state.config.market;
+      const buyPrice = roundPrice(state.mark, m.priceDecimals);
+      const sellPrices: number[] = [];
+      let px = buyPrice;
+      for (let i = 0; i < pack.tickets; i++) {
+        px = upLevel(px, state.factor, m.priceDecimals);
+        sellPrices.push(px);
+      }
+      pack.buyPrice = buyPrice;
+      pack.sellPrices = sellPrices;
+      pack.openedAt = state.now;
+      placeLimit(state, "buy", buyPrice, `plus-pack ${pack.tickets} lvl at new mark`, {
+        qty: baseQty(buyPrice, pack.tickets * ticket, m.sizeDecimals),
+        notionalUsd: pack.tickets * ticket,
+        rungOnly: true,
+        allowExtra: true,
+        allowStackedHold: true,
+        ignoreJustFilled: true,
+        atMark: true,
+        escapeCap: true,
+        allowImpulse: true,
+      });
+      pushLog(state, "info", `plus-pack unfilled 30m — buy moved to ${buyPrice.toFixed(m.priceDecimals)}`);
+      return;
+    }
     if (
       !pack.bought &&
       pack.openedAt > 0 &&
@@ -1812,7 +1843,8 @@ export function maintainPair(state: EngineState, why: string) {
     const m = state.config.market;
     const levels = validLevels(state);
     syncPlusPack(state);
-    if (state.plusPack) {
+    const packOpen = state.plusPack != null && state.plusPack.bought && state.plusPack.sold >= 1 && state.plusPack.sold < state.plusPack.tickets;
+    if (state.plusPack && !packOpen) {
       const ticketLive = state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o));
       const bunchLive = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o));
       if (ticketLive || bunchLive) return;
@@ -1834,7 +1866,13 @@ export function maintainPair(state: EngineState, why: string) {
         `±1 ${why} buy ${levels.buy.toFixed(m.priceDecimals)} sell ${levels.sell.toFixed(m.priceDecimals)} lastFill ${fillAnchor(state)?.toFixed(m.priceDecimals)} hi ${state.highestLvl?.toFixed(m.priceDecimals) ?? "n/a"} cap ${buyUsedUsd(state).toFixed(0)}/${buyCapUsd(state).toFixed(0)} w ${(positionWeight(state) * 100).toFixed(1)}%${isUnderweight(state) ? " under" : ""}`,
       );
     }
-    if (needSell) placeLimit(state, "sell", liveSellTarget(state, levels.sell), why, { reduceOnly: true });
+    if (needSell) {
+      placeLimit(state, "sell", liveSellTarget(state, levels.sell), why, {
+        reduceOnly: true,
+        rungOnly: packOpen,
+        allowStackedHold: packOpen,
+      });
+    }
     if (needBuy) placeLimit(state, "buy", levels.buy, why);
     return;
   }

@@ -405,8 +405,8 @@ export function Desk({ seed }: { seed?: RunnerSeed }) {
                   !snap.stallExtreme
                     ? "Clock off"
                     : snap.impulse === "none"
-                      ? `Slowed ${fmtDur(snap.stallElapsedMs)}/${fmtDur(snap.stallLimitMs)} · extreme ${fmtPrice(snap.stallExtreme, snap.priceDecimals)}${snap.plusTickets > 0 ? ` · +${snap.plusTickets}` : snap.plusStatus !== "off" ? ` · pack ${snap.plusStatus}` : ""}`
-                      : `Clock ${fmtDur(snap.stallElapsedMs)}/${fmtDur(snap.stallLimitMs)} · extreme ${fmtPrice(snap.stallExtreme, snap.priceDecimals)}${snap.plusTickets > 0 ? ` · +${snap.plusTickets}` : ""}`
+                      ? `Slowed ${fmtDur(snap.stallElapsedMs)}/${fmtDur(snap.stallLimitMs)} · extreme ${fmtPrice(snap.stallExtreme, snap.priceDecimals)}`
+                      : `Clock ${fmtDur(snap.stallElapsedMs)}/${fmtDur(snap.stallLimitMs)} · extreme ${fmtPrice(snap.stallExtreme, snap.priceDecimals)}`
                 }
               />
               <Lamp

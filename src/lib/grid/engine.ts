@@ -1753,10 +1753,7 @@ export function maintainPair(state: EngineState, why: string) {
   if (isAccumulate(state)) {
     const m = state.config.market;
     const levels = validLevels(state);
-    const escape = !underBuyCap(state) && !canSellInPlus(state) && plusTickets(state) >= 1;
-    if (!escape && state.impulse !== "none") return;
-    if (!escape && state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe)) return;
-    if (syncPlusPack(state)) return;
+    if (state.plusPack) releasePlusPack(state, "plus-pack off");
     if (state.impulse !== "none") return;
     if (state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe)) return;
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
@@ -2285,7 +2282,6 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
 function maybePlaceCapRelief(state: EngineState) {
   if (!state.config.armed || !isAccumulate(state) || state.impulse !== "sell") return;
   if (state.plusPack) return;
-  if (!canSellInPlus(state) && !underBuyCap(state) && plusTickets(state) >= 1) return;
   if (state.position.size <= 0) return;
   if (
     !state.relief &&

@@ -14,7 +14,6 @@ import {
   step,
   buyCapUsd,
   buyUsedUsd,
-  plusStatus,
   restoreOrderLog,
 } from "../src/lib/grid/engine.ts";
 import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent, OrderRecord } from "../src/lib/grid/types.ts";
@@ -822,9 +821,8 @@ async function tick() {
         const cap = buyCapUsd(book.engine);
         const used = buyUsedUsd(book.engine);
         const clock = stallClockText(book.engine, now);
-        const pack = plusStatus(book.engine);
         log(
-          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% ${clock} pack ${pack} cap ${used.toFixed(0)}/${cap.toFixed(0)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
+          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% ${clock} cap ${used.toFixed(0)}/${cap.toFixed(0)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
         );
       }
     }
@@ -1152,7 +1150,7 @@ function card(s){
     +" · "+(s.stallExtreme
       ? (s.impulse==="none"?"slowed ":"clock ")+dur(s.stallElapsedMs)+"/"+dur(s.stallLimitMs)+" · extreme <code>"+Number(s.stallExtreme).toFixed(d)+"</code>"
       : "clock off")
-    +" · pack <code>"+(s.plusTickets>0?("+"+s.plusTickets+" @ "+Number(s.plusPrice).toFixed(d)):esc(s.plusStatus||"off"))+"</code></p>"
+    +"</p>"
     +'<p><button data-cmd="/arm">Arm</button><button data-cmd="/disarm">Disarm</button><button data-cmd="/flatten">Flatten</button></p>'
     +'<p><label>$/lvl <input class="notional" type="number" min="10" max="10000" step="1" value="'+Number(s.orderNotional)+'"></label>'
     +'<button class="setNotional">Set</button></p>'

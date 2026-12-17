@@ -808,7 +808,7 @@ function soldRungRecently(state: EngineState, price: number): boolean {
 
 /** The ±1 buy, or one level under the mark when the old bid is more than two levels down. */
 function liveBuyTarget(state: EngineState, start: number): number {
-  if (!(state.mark > 0) || !buyTooDeep(state, start)) return start;
+  if (!(state.mark > 0) || !tooFarFromMark(state, start)) return start;
   const resting = state.orders.find(
     (o) =>
       isMineOrder(o) &&
@@ -826,10 +826,34 @@ function liveSellTarget(state: EngineState, start: number): number {
   let px = start;
   for (let i = 0; i < 6; i++) {
     const tradedThrough = state.mark > 0 && px < state.mark && stepsAway(px, state.mark, state.factor) > 0.25;
-    if (!soldRungRecently(state, px) && !tradedThrough) return px;
+    if (!soldRungRecently(state, px) && !tradedThrough) break;
     px = upLevel(px, state.factor, m.priceDecimals);
   }
+  if (state.mark > 0 && stepsAway(px, state.mark, state.factor) > 1.25) {
+    px = upLevel(state.mark, state.factor, m.priceDecimals);
+  }
   return px;
+}
+
+function tooFarFromMark(state: EngineState, price: number): boolean {
+  if (!(state.mark > 0) || !(price > 0)) return false;
+  return stepsAway(price, state.mark, state.factor) > 1.25;
+}
+
+function dropFarOrders(state: EngineState) {
+  if (!isAccumulate(state) || !(state.mark > 0)) return;
+  const m = state.config.market;
+  for (const order of [...state.orders]) {
+    if (!isMineOrder(order) || isHoldOrder(order) || !tooFarFromMark(state, order.price)) continue;
+    const steps = stepsAway(order.price, state.mark, state.factor);
+    suppressPendingPlace(state, order);
+    dropOrder(
+      state,
+      order,
+      `left the mark — ${steps.toFixed(2)} lvl from ${state.mark.toFixed(m.priceDecimals)}, only within 1`,
+    );
+    state.orders = state.orders.filter((o) => o.id !== order.id);
+  }
 }
 
 function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungOnly?: boolean }): boolean {
@@ -869,6 +893,8 @@ type PlaceOpts = {
   impulseProbe?: boolean;
   /** Cool bunch, or a far unreached bunch put back beside it. */
   allowStackedHold?: boolean;
+  /** Old bunch the leg never reached. It may sit more than one level from the mark. */
+  allowFar?: boolean;
 };
 
 function gateCandidate(state: EngineState, side: Side, target: number, opts: PlaceOpts = {}): GateFail | null {
@@ -975,6 +1001,13 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     if (side === "buy" && target >= state.mark) {
       return { reason: `marketable buy ${target.toFixed(5)} ≥ mark ${state.mark.toFixed(5)}` };
     }
+  }
+
+  if (!opts.allowFar && tooFarFromMark(state, target)) {
+    const steps = stepsAway(target, state.mark, state.factor);
+    return {
+      reason: `${steps.toFixed(2)} lvl from mark ${state.mark.toFixed(state.config.market.priceDecimals)} — only within 1`,
+    };
   }
 
   return null;
@@ -1756,10 +1789,12 @@ function noteRealBuy(state: EngineState, fill: Fill, bunch: boolean) {
 function placePlusSells(state: EngineState) {
   const pack = state.plusPack;
   if (!pack || !pack.bought || pack.sold >= Math.floor(pack.filled + 1e-9)) return;
-  const px = pack.sellPrices[pack.sold];
-  if (!(px > 0)) return;
-  if (state.orders.some((o) => o.side === "sell" && sameRung(o.price, px, state.factor))) return;
+  if (state.orders.some((o) => o.side === "sell" && isPlusPackOrder(state, o))) return;
   const m = state.config.market;
+  let px = pack.sellPrices[pack.sold];
+  if (!(px > 0)) return;
+  if (tooFarFromMark(state, px)) px = upLevel(state.mark, state.factor, m.priceDecimals);
+  if (state.orders.some((o) => o.side === "sell" && sameRung(o.price, px, state.factor))) return;
   const qty = roundQty(Math.min(baseQty(px, state.config.orderNotional, m.sizeDecimals), state.position.size), m.sizeDecimals);
   if (!meetsExchangeMins(state, qty, px)) return;
   placeLimit(state, "sell", px, `plus-pack sell ${pack.sold + 1}/${pack.tickets}`, {
@@ -2383,6 +2418,7 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
         allowExtra: true,
         allowImpulse: true,
         holdUntilFill: true,
+        allowFar: true,
       })
     ) {
       pushLog(state, "impulse", "cap-relief recuperate not placed");
@@ -2419,6 +2455,7 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
         allowExtra: true,
         allowImpulse: true,
         holdUntilFill: true,
+        allowFar: true,
       })
     ) {
       pushLog(state, "impulse", "recuperate not added to the lower bunch");
@@ -2443,6 +2480,7 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
       allowExtra: true,
       allowImpulse: true,
       holdUntilFill: true,
+      allowFar: true,
     })
   ) {
     pushLog(state, "impulse", "one lvl bunch below the sell not placed");
@@ -2686,6 +2724,7 @@ function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: numbe
       ignoreJustFilled: true,
       allowUnderwater: true,
       allowStackedHold: true,
+      allowFar: true,
     });
   }
 }
@@ -2982,6 +3021,7 @@ function runArmedCycle(state: EngineState) {
   if (state.impulse !== "none") clearKnife(state);
   if (isAccumulate(state)) keepOnePerSide(state);
   if (isAccumulate(state)) cleanPackExtras(state);
+  if (isAccumulate(state)) dropFarOrders(state);
   if (state.impulse === "none") settleWorking(state);
 }
 

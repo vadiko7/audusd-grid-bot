@@ -2433,6 +2433,21 @@ describe("portfolio sleeves", () => {
       s.orders.some((o) => o.side === "sell" && Math.abs(o.price - sellPx) < 0.05),
       "the sell above the mark stays",
     );
+    const buy = s.orders.find((o) => o.side === "buy");
+    assert.ok(buy && buy.price > 365, "the buy is one level under the mark, not missing");
+  });
+
+  it("a filled sell with no buy under it places the next buy and no sell", () => {
+    const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
+    s.lastFillPrice = 368.66;
+    s.lastFillSide = "sell";
+    s.lastFillAt = 1;
+    s.impulseAnchor = 368.66;
+    s.position = { size: 2, entry: 400 };
+    setArmed(s, true);
+    step(s, { now: 5_000, mark: 368.66 });
+    assert.ok(s.orders.some((o) => o.side === "buy"), "the next buy is placed");
+    assert.ok(!s.orders.some((o) => o.side === "sell"), "no sell above a fill that has no buy under it");
   });
 
   it("an unfilled 3-ticket buy moves to the new mark after 30 minutes down", () => {

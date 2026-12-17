@@ -763,7 +763,11 @@ function soldRungRecently(state: EngineState, price: number): boolean {
   return state.soldRungs.some((r) => sameRung(r.price, price, state.factor) && state.now - r.at < SOLD_RUNG_MS);
 }
 
-/** The ±1 sell, or the next level up when that one already filled or the mark traded through it. */
+/** The ±1 buy, or one level under the mark when the old bid is more than two levels down. */
+function liveBuyTarget(state: EngineState, start: number): number {
+  if (!(state.mark > 0) || !buyTooDeep(state, start)) return start;
+  return downLevel(state.mark, state.factor, state.config.market.priceDecimals);
+}
 function liveSellTarget(state: EngineState, start: number): number {
   const m = state.config.market;
   let px = start;
@@ -1428,7 +1432,7 @@ function accumulateTargets(state: EngineState): { side: Side; price: number }[] 
   if (!fillAnchor(state)) return [];
   const levels = validLevels(state);
   const out: { side: Side; price: number }[] = [];
-  if (state.impulse !== "buy") out.push({ side: "buy", price: levels.buy });
+  if (state.impulse !== "buy") out.push({ side: "buy", price: liveBuyTarget(state, levels.buy) });
   if (!isFlat(state) && state.position.size > 0) {
     out.push({ side: "sell", price: liveSellTarget(state, levels.sell) });
   }
@@ -1851,14 +1855,11 @@ export function maintainPair(state: EngineState, why: string) {
       releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
     }
     if (state.impulse !== "none") return;
-    if (state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe)) return;
-    const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
-    const needBuy =
-      underBuyCap(state) &&
-      state.impulse === "none" &&
-      !upLegOpen(state) &&
-      !buyTooDeep(state, levels.buy) &&
-      !hasNear(state, levels.buy, "buy");
+    const sellHeld = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe && o.side === "sell");
+    const buyHeld = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe && o.side === "buy");
+    const buyPx = liveBuyTarget(state, levels.buy);
+    const needSell = !sellHeld && !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
+    const needBuy = !buyHeld && underBuyCap(state) && !upLegOpen(state) && !hasNear(state, buyPx, "buy");
     if (why.startsWith("arm") || needSell || needBuy) {
       pushLog(
         state,
@@ -1873,7 +1874,7 @@ export function maintainPair(state: EngineState, why: string) {
         allowStackedHold: packOpen,
       });
     }
-    if (needBuy) placeLimit(state, "buy", levels.buy, why);
+    if (needBuy) placeLimit(state, "buy", buyPx, why);
     return;
   }
   const levels = validLevels(state);
@@ -2809,13 +2810,14 @@ function settleWorking(state: EngineState) {
   if (state.plusPack && state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o))) return;
   const levels = validLevels(state);
   const sellPx = liveSellTarget(state, levels.sell);
+  const buyPx = liveBuyTarget(state, levels.buy);
   // A leftover is the ±1 that did not fill. A bunch stays.
   const leftover = (o: GridOrder) =>
     isMineOrder(o) &&
     !isHoldOrder(o) &&
     !isPlusPackOrder(state, o) &&
     !(o.side === "sell" && sameRung(o.price, sellPx, state.factor)) &&
-    !(o.side === "buy" && sameRung(o.price, levels.buy, state.factor));
+    !(o.side === "buy" && sameRung(o.price, buyPx, state.factor));
   const stale = state.orders.filter(leftover);
   if (stale.length) {
     for (const order of stale) {
@@ -2836,10 +2838,9 @@ function settleWorking(state: EngineState) {
     !buyHeld &&
     underBuyCap(state) &&
     !upLegOpen(state) &&
-    !buyTooDeep(state, levels.buy) &&
-    !state.orders.some((o) => isMineOrder(o) && o.side === "buy" && sameRung(o.price, levels.buy, state.factor));
+    !state.orders.some((o) => isMineOrder(o) && o.side === "buy" && sameRung(o.price, buyPx, state.factor));
   if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true, rungOnly: true, allowStackedHold: true });
-  if (needBuy) placeLimit(state, "buy", levels.buy, "settle ±1", { rungOnly: true, allowStackedHold: true });
+  if (needBuy) placeLimit(state, "buy", buyPx, "settle ±1", { rungOnly: true, allowStackedHold: true });
 }
 
 function runArmedCycle(state: EngineState) {

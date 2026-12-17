@@ -2405,6 +2405,23 @@ describe("portfolio sleeves", () => {
     assert.ok(s.logs.some((l) => l.message.includes("no buy under")));
   });
 
+  it("TSLA steps the sell up when the old +1 already filled", () => {
+    const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
+    s.lastFillPrice = 360.23;
+    s.lastFillAt = 1;
+    s.lastFillSide = "buy";
+    s.impulseAnchor = 368.51;
+    s.position = { size: 2.95, entry: 350 };
+    s.soldRungs = [{ price: 363.2, at: 1 }];
+    setArmed(s, true);
+    step(s, { now: 5_000, mark: 368.51 });
+    assert.equal(s.impulse, "none");
+    const sell = s.orders.find((o) => o.side === "sell");
+    assert.ok(sell, "the book is not left empty");
+    assert.ok(sell!.price > 368.51, `sell should sit above the mark, got ${sell?.price}`);
+    assert.ok(!s.orders.some((o) => o.side === "buy" && o.price < 360), "no stale bid four levels down");
+  });
+
   it("every asset uses the same ticket rule on its own spacing", () => {
     const px: Record<string, number> = {
       NATGAS: 3,

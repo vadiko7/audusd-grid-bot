@@ -764,6 +764,18 @@ function soldRungRecently(state: EngineState, price: number): boolean {
   return state.soldRungs.some((r) => sameRung(r.price, price, state.factor) && state.now - r.at < SOLD_RUNG_MS);
 }
 
+/** The ±1 sell, or the next level up when that one already filled or the mark traded through it. */
+function liveSellTarget(state: EngineState, start: number): number {
+  const m = state.config.market;
+  let px = start;
+  for (let i = 0; i < 6; i++) {
+    const tradedThrough = state.mark > 0 && px < state.mark && stepsAway(px, state.mark, state.factor) > 0.25;
+    if (!soldRungRecently(state, px) && !tradedThrough) return px;
+    px = upLevel(px, state.factor, m.priceDecimals);
+  }
+  return px;
+}
+
 function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungOnly?: boolean }): boolean {
   const prox = isAccumulate(state) ? accumulateProxPct(state) : 0;
   return state.orders.some((o) => {
@@ -1823,7 +1835,7 @@ export function maintainPair(state: EngineState, why: string) {
         `±1 ${why} buy ${levels.buy.toFixed(m.priceDecimals)} sell ${levels.sell.toFixed(m.priceDecimals)} lastFill ${fillAnchor(state)?.toFixed(m.priceDecimals)} hi ${state.highestLvl?.toFixed(m.priceDecimals) ?? "n/a"} cap ${buyUsedUsd(state).toFixed(0)}/${buyCapUsd(state).toFixed(0)} w ${(positionWeight(state) * 100).toFixed(1)}%${isUnderweight(state) ? " under" : ""}`,
       );
     }
-    if (needSell) placeLimit(state, "sell", levels.sell, why, { reduceOnly: true });
+    if (needSell) placeLimit(state, "sell", liveSellTarget(state, levels.sell), why, { reduceOnly: true });
     if (needBuy) placeLimit(state, "buy", levels.buy, why);
     return;
   }

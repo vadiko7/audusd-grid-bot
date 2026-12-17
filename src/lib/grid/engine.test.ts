@@ -207,8 +207,8 @@ describe("live account source of truth", () => {
     assert.equal(s.orders.length, 1);
     assert.ok(s.cancelledIds.includes("301"));
     assert.equal(s.actions.length, 0);
-    step(s, { now: 25_000, mark: 0.7, live: liveAccount({ orders: [liveOrder] }) });
-    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "301") || s.cancelledIds.includes("301") === false);
+    step(s, { now: 70_000, mark: 0.7, live: liveAccount({ orders: [liveOrder] }) });
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "301" && a.why === "still on book"));
   });
 
   it("order gone with unchanged position is a cancel, not a fill — keeps lastFill ±1", () => {
@@ -2435,6 +2435,32 @@ describe("portfolio sleeves", () => {
     );
     const buy = s.orders.find((o) => o.side === "buy");
     assert.ok(buy && buy.price > 365, "the buy is one level under the mark, not missing");
+  });
+
+  it("an ANT order that stays on the book is not canceled again every pass", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    s.lastFillPrice = 137;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.impulseAnchor = 137.2;
+    s.position = { size: 3.9, entry: 130 };
+    setArmed(s, true);
+    const extra = { id: "9001", side: "buy" as const, price: 132.25, qty: 0.18, notional: 24, placedAt: 1, mine: true };
+    const live = (orders: typeof s.orders) =>
+      liveAccount({
+        equity: 3649,
+        position: { size: 3.9, entry: 130 },
+        positionNotional: 3.9 * 137.2,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 137.2, live: live([extra]) });
+    const cleans = () => s.logs.filter((l) => l.message.includes("132.25") && l.message.includes("not in allowed set")).length;
+    assert.equal(cleans(), 1);
+    step(s, { now: 20_000, mark: 137.2, live: live([extra]) });
+    assert.equal(cleans(), 1, "still on the book, but not a new clean");
+    assert.ok(!s.orders.some((o) => o.id === "9001"));
+    step(s, { now: 80_000, mark: 137.2, live: live([extra]) });
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "9001" && a.why === "still on book"));
   });
 
   it("a filled sell with no buy under it places the next buy and no sell", () => {

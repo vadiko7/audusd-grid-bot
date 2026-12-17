@@ -467,6 +467,7 @@ function ensureJournalRows(state: EngineState) {
   const symbol = state.config.market.symbol;
   for (const order of state.orders) {
     if (order.id.startsWith("pending:")) continue;
+    if (state.cancelSentAt[order.id] || state.cancelledIds.includes(order.id)) continue;
     const row = state.orderLog.find(
       (r) =>
         r.status === "open" &&
@@ -498,16 +499,24 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   state.foreignMargin = Number.isFinite(live.foreignMargin) ? Math.max(0, live.foreignMargin) : 0;
   const prev = state.orders;
   const cancelled = new Set(state.cancelledIds);
-  const RETRY_MS = 20_000;
+  const RETRY_MS = 60_000;
+  const liveIds = new Set(live.orders.map((o) => o.id));
+  for (const id of Object.keys(state.cancelSentAt)) {
+    if (!liveIds.has(id)) delete state.cancelSentAt[id];
+  }
   const stillCancelled = new Set<string>();
-  for (const id of cancelled) {
-    const stillLive = live.orders.some((o) => o.id === id);
-    if (!stillLive) continue;
-    const sent = state.cancelSentAt[id] ?? 0;
-    if (sent && state.now - sent < RETRY_MS) stillCancelled.add(id);
-    else {
-      pushLog(state, "warn", `cancel ${id} still on DEX — retry`);
-      delete state.cancelSentAt[id];
+  for (const order of live.orders) {
+    const sent = state.cancelSentAt[order.id] ?? 0;
+    if (!sent && !cancelled.has(order.id)) continue;
+    stillCancelled.add(order.id);
+    if (sent && state.now - sent >= RETRY_MS) {
+      emit(state, {
+        type: "cancel",
+        orderId: order.id,
+        side: order.side,
+        price: order.price,
+        why: "still on book",
+      });
     }
   }
   const liveOpen = live.orders.map((order) => {

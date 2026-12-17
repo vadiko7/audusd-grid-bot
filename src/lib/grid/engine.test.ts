@@ -2243,6 +2243,16 @@ describe("SPCX accumulate", () => {
     const buy = s.orders.find((o) => o.side === "buy");
     assert.ok(buy, "the sleeve cap does not block the 3 tickets");
     assert.ok(Math.abs(buy!.notional - 75) < 2, `3 × $25 at the market, got ${buy?.notional}`);
+    assert.equal(s.plusPack?.bought, false);
+    assert.ok(!s.orders.some((o) => o.side === "sell"), "no sell until the buy fills");
+    s.lastFillSide = "buy";
+    s.lastFillPrice = s.plusPack!.buyPrice;
+    s.lastFillAt = s.now;
+    s.orders = s.orders.filter((o) => o.side !== "buy");
+    step(s, { now: 4_000, mark: 140 });
+    const sells = s.orders.filter((o) => o.side === "sell");
+    assert.equal(sells.length, 1, "one sell after the buy, not all three");
+    assert.ok(sells[0]!.price > s.plusPack!.buyPrice);
   });
 
   it("a capped book still buys the 3 tickets during an impulse when the total is not full", () => {
@@ -2312,19 +2322,19 @@ describe("portfolio sleeves", () => {
     assert.equal(Math.round(buyCapUsd(s)), 5550);
   });
 
-  it("ANT under the cap still will not sell below the average entry", () => {
+  it("ANT does not sell when no buy is under the sell", () => {
     const s = createInitialState({ market: ANT, startingEquity: 10_000 });
     s.lastFillPrice = 120;
     s.lastFillAt = 1;
-    s.lastFillSide = "buy";
+    s.lastFillSide = "sell";
     s.highestLvl = 140;
     s.position = { size: 2, entry: 150 };
     setArmed(s, true);
     step(s, { now: 5_000, mark: 120 });
     assert.ok(buyUsedUsd(s) < buyCapUsd(s));
-    assert.ok(!s.orders.some((o) => o.side === "sell"), "under cap does not open a minus sell");
+    assert.ok(!s.orders.some((o) => o.side === "sell"), "no buy under this sell");
     assert.ok(s.orders.some((o) => o.side === "buy"));
-    assert.ok(s.logs.some((l) => l.message.includes("will not close in minus")));
+    assert.ok(s.logs.some((l) => l.message.includes("no buy under")));
   });
 
   it("ANT uses 0.75% / 10x, impulse 1.05/0.30, proximity 1.275", () => {

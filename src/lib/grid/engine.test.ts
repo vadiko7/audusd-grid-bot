@@ -2230,7 +2230,7 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.orders.some((o) => o.side === "buy" && Math.abs(o.notional - 75) < 2));
   });
 
-  it("a book past its sleeve cap does not buy 3 extra tickets", () => {
+  it("a book past its sleeve cap buys 3 tickets when the total is not full", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
@@ -2239,11 +2239,13 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 140 });
     assert.ok(buyUsedUsd(s) > buyCapUsd(s));
-    assert.equal(s.plusPack, null);
-    assert.ok(!s.orders.some((o) => o.side === "buy"));
+    assert.equal(s.plusPack?.tickets, 3);
+    const buy = s.orders.find((o) => o.side === "buy");
+    assert.ok(buy, "the sleeve cap does not block the 3 tickets");
+    assert.ok(Math.abs(buy!.notional - 75) < 2, `3 × $25 at the market, got ${buy?.notional}`);
   });
 
-  it("a capped book in an impulse does not buy 3 tickets at the market", () => {
+  it("a capped book still buys the 3 tickets during an impulse when the total is not full", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
@@ -2251,8 +2253,8 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 138.5 });
     assert.equal(s.impulse, "sell");
-    assert.equal(s.plusPack, null);
-    assert.ok(!s.orders.some((o) => o.side === "buy" && Math.abs(o.notional - 75) < 2));
+    assert.equal(s.plusPack?.tickets, 3);
+    assert.ok(s.orders.some((o) => o.side === "buy" && Math.abs(o.notional - 75) < 2));
   });
 
   it("a long already in plus keeps the small sell and does not buy 3 at the market", () => {

@@ -1587,12 +1587,12 @@ function canSellInPlus(state: EngineState): boolean {
   return prices.some((px) => px > 0 && plusPnlSell(state, px));
 }
 
-function totalCapUsd(state: EngineState): number {
+export function totalCapUsd(state: EngineState): number {
   const mult = state.config.market.buyCapEquityMult ?? 3;
   return Math.max(0, equity(state) * mult);
 }
 
-function totalUsedUsd(state: EngineState): number {
+export function totalUsedUsd(state: EngineState): number {
   if (state.portfolioUsedUsd > 0) return state.portfolioUsedUsd;
   return buyUsedUsd(state);
 }
@@ -1649,22 +1649,16 @@ function placePlusSells(state: EngineState) {
 function syncPlusPack(state: EngineState): boolean {
   if (!isAccumulate(state) || !(state.mark > 0)) return false;
   if (isFlat(state) || state.position.size <= 0) return false;
-  const longN = state.position.size > 0 ? state.position.size * state.mark : 0;
-  let otherBuys = 0;
-  for (const order of state.orders) {
-    if (order.side !== "buy" || !isMineOrder(order)) continue;
-    if (state.plusPack && sameRung(order.price, state.plusPack.buyPrice, state.factor)) continue;
-    otherBuys += order.notional;
-  }
-  if (longN + otherBuys + 1e-9 < buyCapUsd(state)) {
-    if (state.plusPack) releasePlusPack(state, "plus-pack off — under the cap, small sells");
+  const ticket = state.config.orderNotional;
+  if (underBuyCap(state, ticket)) {
+    if (state.plusPack) releasePlusPack(state, "plus-pack off — sleeve has room for a normal ticket");
     return false;
   }
   const pack = state.plusPack;
-  if (pack && state.mark < pack.buyPrice && stepsAway(pack.buyPrice, state.mark, state.factor) + 1e-9 >= 1 && underBuyCap(state)) {
+  if (pack && state.mark < pack.buyPrice && stepsAway(pack.buyPrice, state.mark, state.factor) + 1e-9 >= 1 && underBuyCap(state, state.config.orderNotional)) {
     const backInPlus = canSellInPlus(state);
     releasePlusPack(state, backInPlus ? "plus-pack off — back under the buy, $13 sells" : "plus-pack moved — one level under the buy");
-    if (backInPlus) return false;
+    return false;
   }
   if (state.plusPack) {
     const bought =
@@ -1690,11 +1684,9 @@ function syncPlusPack(state: EngineState): boolean {
     placePlusSells(state);
     return true;
   }
-  const capped = !underBuyCap(state);
   if (canSellInPlus(state)) return false;
   const n = plusTickets(state);
   if (n < 1) return false;
-  if (!capped && state.impulse !== "none") return false;
   const m = state.config.market;
   const buyPrice = roundPrice(state.mark, m.priceDecimals);
   const sellPrices: number[] = [];
@@ -1753,7 +1745,7 @@ export function maintainPair(state: EngineState, why: string) {
   if (isAccumulate(state)) {
     const m = state.config.market;
     const levels = validLevels(state);
-    if (state.plusPack) releasePlusPack(state, "plus-pack off");
+    if (syncPlusPack(state)) return;
     if (state.impulse !== "none") return;
     if (state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe)) return;
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
@@ -2767,8 +2759,7 @@ export function step(state: EngineState, input: StepInput): EngineState {
 export function plusStatus(state: EngineState): string {
   if (state.plusPack) return `${state.plusPack.tickets} @ ${state.plusPack.buyPrice}`;
   if (!isAccumulate(state) || !(state.position.size > 0) || !(state.mark > 0)) return "off";
-  const longN = state.position.size * state.mark;
-  if (longN + 1e-9 < buyCapUsd(state)) return "under cap";
+  if (underBuyCap(state, state.config.orderNotional)) return "sleeve room";
   if (canSellInPlus(state)) return "can sell";
   if (plusTickets(state) < 1) return "total full";
   return "waiting";
@@ -2838,6 +2829,8 @@ export function snapshotPublic(state: EngineState) {
     holdOrderIds: state.holdIds,
     buyCap: isAccumulate(state) ? buyCapUsd(state) : remaining,
     buyUsed: isAccumulate(state) ? buyUsedUsd(state) : posN,
+    totalUsed: totalUsedUsd(state),
+    totalCap: totalCapUsd(state),
     sleeve: isAccumulate(state) ? sleeveUsd(state) : 0,
     weight: m.weight ?? 0,
     bandLow: m.bandLow ?? 0,

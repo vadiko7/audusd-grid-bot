@@ -2233,9 +2233,9 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 140 });
     assert.ok(buyUsedUsd(s) < buyCapUsd(s));
-    assert.equal(s.plusPack, null);
-    assert.ok(!s.orders.some((o) => o.side === "sell" && Math.abs(o.notional - 25) < 2));
-    assert.ok(!s.orders.some((o) => o.side === "buy" && Math.abs(o.notional - 75) < 2));
+    assert.equal(s.plusPack?.tickets, 3);
+    assert.ok(s.orders.some((o) => o.side === "buy"));
+    assert.ok(!s.orders.some((o) => o.side === "sell"));
   });
 
   it("a book past its sleeve cap buys 3 tickets when the total is not full", () => {
@@ -2409,8 +2409,8 @@ describe("portfolio sleeves", () => {
     step(s, { now: 5_000, mark: 120 });
     assert.ok(buyUsedUsd(s) < buyCapUsd(s));
     assert.ok(!s.orders.some((o) => o.side === "sell"), "no buy under this sell");
+    assert.equal(s.plusPack?.tickets, 3, "no buy under, so the 3 tickets are attempted");
     assert.ok(s.orders.some((o) => o.side === "buy"));
-    assert.ok(s.logs.some((l) => l.message.includes("no buy under")));
   });
 
   it("TSLA steps the sell up when the old +1 already filled", () => {
@@ -2446,8 +2446,23 @@ describe("portfolio sleeves", () => {
     s.position = { size: 2, entry: 400 };
     setArmed(s, true);
     step(s, { now: 5_000, mark: 368.66 });
-    assert.ok(s.orders.some((o) => o.side === "buy"), "the next buy is placed");
+    assert.equal(s.plusPack?.tickets, 3, "no real buy under, so 3 tickets");
+    assert.ok(s.orders.some((o) => o.side === "buy"), "the ticket buy is placed");
     assert.ok(!s.orders.some((o) => o.side === "sell"), "no sell above a fill that has no buy under it");
+  });
+
+  it("an older real buy still under the price lets TSLA sell after a later sell fill", () => {
+    const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
+    s.lastFillPrice = 368.66;
+    s.lastFillSide = "sell";
+    s.lastFillAt = 2;
+    s.impulseAnchor = 368.66;
+    s.position = { size: 2, entry: 400 };
+    s.buyLots = [{ price: 360, qty: 1 }];
+    setArmed(s, true);
+    step(s, { now: 5_000, mark: 368.66 });
+    assert.equal(s.plusPack, null, "the 360 buy is enough, no 3 tickets");
+    assert.ok(s.orders.some((o) => o.side === "sell"), "the real buy under counts");
   });
 
   it("an unfilled 3-ticket buy moves to the new mark after 30 minutes down", () => {

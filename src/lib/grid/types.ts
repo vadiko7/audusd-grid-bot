@@ -211,7 +211,8 @@ export type EngineState = {
   portfolioUsedUsd: number;
   /** Real buy fills, in tickets. Not orders that are only resting. */
   buyTickets: number;
-  /** Real fills of bunch buys, in tickets. */
+  /** Real buy fills still held, oldest first. A sell consumes them. These count as a buy under the next sell. */
+  buyLots: Array<{ price: number; qty: number }>;
   bunchTickets: number;
   cancelSentAt: Record<string, number>;
   unackedPosDelta: number;

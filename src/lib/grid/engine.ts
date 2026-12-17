@@ -122,6 +122,7 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     foreignMargin: 0,
     portfolioUsedUsd: 0,
     buyTickets: 0,
+    buyLots: [],
     bunchTickets: 0,
     cancelSentAt: {},
     unackedPosDelta: 0,
@@ -289,11 +290,41 @@ function plusPnlSell(state: EngineState, price: number): boolean {
   return price > entry;
 }
 
-/** A sell is legal only when a buy is already under it. The average, or the last buy. */
+/** A sell is legal only when a real buy is still under it. The average, the last buy, or an older fill. */
 function buyUnder(state: EngineState, sellPrice: number): boolean {
   if (!(sellPrice > 0) || isFlat(state) || state.position.size <= 0) return false;
   if (plusPnlSell(state, sellPrice)) return true;
-  return state.lastFillSide === "buy" && (state.lastFillPrice ?? 0) > 0 && state.lastFillPrice! < sellPrice - 1e-12;
+  if (state.lastFillSide === "buy" && (state.lastFillPrice ?? 0) > 0 && state.lastFillPrice! < sellPrice - 1e-12) return true;
+  seedBuyLots(state);
+  return state.buyLots.some((lot) => lot.qty > 1e-9 && lot.price < sellPrice - 1e-12);
+}
+
+function seedBuyLots(state: EngineState) {
+  if (state.buyLots.length) return;
+  const rows = state.orderLog
+    .filter((r) => r.status === "filled" && r.qty > 0 && r.price > 0)
+    .sort((a, b) => (a.closedAt ?? a.placedAt) - (b.closedAt ?? b.placedAt));
+  for (const row of rows) applyBuyLot(state, row.side, row.price, row.qty);
+}
+
+function applyBuyLot(state: EngineState, side: Side, price: number, qty: number) {
+  if (!(qty > 0) || !(price > 0)) return;
+  if (side === "buy") {
+    state.buyLots = [...state.buyLots, { price, qty }];
+    return;
+  }
+  let left = qty;
+  const next: Array<{ price: number; qty: number }> = [];
+  for (const lot of state.buyLots) {
+    if (left <= 1e-9) {
+      next.push(lot);
+      continue;
+    }
+    const take = Math.min(lot.qty, left);
+    left -= take;
+    if (lot.qty - take > 1e-9) next.push({ price: lot.price, qty: lot.qty - take });
+  }
+  state.buyLots = next;
 }
 
 function fillAnchor(state: EngineState): number | null {
@@ -401,6 +432,7 @@ function applyFill(state: EngineState, fill: Fill) {
   state.impulseAnchor = null;
   if (isAccumulate(state)) ratchetHighest(state, fill.price, "fill");
   noteRealBuy(state, fill, order ? isHoldOrder(order) : false);
+  applyBuyLot(state, fill.side, fill.price, fill.qty);
   if (fill.side === "sell") rememberSoldRung(state, fill.price);
   pushLog(state, "fill", `fill ${fill.side.toUpperCase()} ${fill.price.toFixed(5)} × ${fill.qty.toFixed(1)}`, {
     side: fill.side,
@@ -549,6 +581,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     };
     state.fillsThisCycle.push(fill);
     noteRealBuy(state, fill, isHoldOrder(cand));
+    applyBuyLot(state, fill.side, fill.price, fill.qty);
     if (cand.side === "sell") rememberSoldRung(state, cand.price);
   }
   for (const o of vanished) {
@@ -567,6 +600,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     };
     state.fillsThisCycle.push(fill);
     noteRealBuy(state, fill, isHoldOrder(o));
+    applyBuyLot(state, fill.side, fill.price, fill.qty);
     if (o.side === "sell") rememberSoldRung(state, o.price);
   }
   if (state.fillsThisCycle.length) {
@@ -1711,7 +1745,14 @@ function syncPlusPack(state: EngineState): void {
     return;
   }
   const ticket = state.config.orderNotional;
-  if (underBuyCap(state, ticket)) {
+  const stuck = !canSellInPlus(state);
+  const bunchLive =
+    state.orders.some((o) => isMineOrder(o) && isHoldOrder(o)) || state.openHolds.some((t) => !t.parked);
+  if (bunchLive && underBuyCap(state, ticket)) {
+    if (state.plusPack) releasePlusPack(state, "plus-pack off — bunch is on the book");
+    return;
+  }
+  if (underBuyCap(state, ticket) && !stuck) {
     if (state.plusPack) releasePlusPack(state, "plus-pack off — sleeve has room for a normal ticket");
     return;
   }

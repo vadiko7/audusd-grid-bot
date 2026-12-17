@@ -331,6 +331,7 @@ function saveSettings(book: {
     stallSince: number | null;
     stallHigh: number | null;
     plusPack: { buyPrice: number; tickets: number; sellPrices: number[]; openedAt: number; bought: boolean; filled: number; sold: number } | null;
+    buyLots: Array<{ price: number; qty: number }>;
     openHolds: Array<{ side: string; price: number; qty: number; reduceOnly?: boolean; parked?: boolean }>;
     relief: { qty: number; baselinePos: number; price: number } | null;
     upProbe: boolean;
@@ -377,6 +378,7 @@ function saveSettings(book: {
     plusFilled: book.engine.plusPack?.filled || undefined,
     plusSold: book.engine.plusPack?.sold || undefined,
     buyTickets: book.engine.buyTickets || undefined,
+    buyLots: book.engine.buyLots.length ? book.engine.buyLots : undefined,
     bunchTickets: book.engine.bunchTickets || undefined,
     open_holds: book.engine.openHolds.length
       ? book.engine.openHolds.map((t) => ({
@@ -509,6 +511,14 @@ function makeBook(market: MarketProfile): Book {
   }
   const buyTickets = Number(savedM?.buyTickets);
   if (Number.isFinite(buyTickets) && buyTickets > 0) engine.buyTickets = buyTickets;
+  if (Array.isArray(savedM?.buyLots)) {
+    engine.buyLots = savedM.buyLots.flatMap((lot) => {
+      const price = Number(lot?.price);
+      const qty = Number(lot?.qty);
+      if (!(price > 0) || !(qty > 0)) return [];
+      return [{ price, qty }];
+    });
+  }
   const bunchTickets = Number(savedM?.bunchTickets);
   if (Number.isFinite(bunchTickets) && bunchTickets > 0) engine.bunchTickets = bunchTickets;
   if (Array.isArray(savedM?.open_holds)) {

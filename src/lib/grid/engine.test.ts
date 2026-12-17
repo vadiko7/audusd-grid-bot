@@ -2327,6 +2327,21 @@ describe("portfolio sleeves", () => {
     assert.equal(Math.round(buyCapUsd(s)), 5550);
   });
 
+  it("ANT under the cap still will not sell below the average entry", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    s.lastFillPrice = 120;
+    s.lastFillAt = 1;
+    s.lastFillSide = "buy";
+    s.highestLvl = 140;
+    s.position = { size: 2, entry: 150 };
+    setArmed(s, true);
+    step(s, { now: 5_000, mark: 120 });
+    assert.ok(buyUsedUsd(s) < buyCapUsd(s));
+    assert.ok(!s.orders.some((o) => o.side === "sell"), "under cap does not open a minus sell");
+    assert.ok(s.orders.some((o) => o.side === "buy"));
+    assert.ok(s.logs.some((l) => l.message.includes("will not close in minus")));
+  });
+
   it("ANT uses 0.75% / 10x, impulse 1.05/0.30, proximity 1.275", () => {
     assert.equal(ANT.marketId, 10902);
     assert.equal(ANT.maxLeverage, 10);

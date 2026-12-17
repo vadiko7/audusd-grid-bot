@@ -287,14 +287,6 @@ function plusPnlSell(state: EngineState, price: number): boolean {
   return price > entry;
 }
 
-/** A sell under the average entry is still a win on a clip we actually bought cheaper. */
-function boughtUnder(state: EngineState, sellPrice: number): boolean {
-  if (state.lastFillSide === "buy" && (state.lastFillPrice ?? 0) > 0 && state.lastFillPrice! < sellPrice - 1e-12) {
-    return true;
-  }
-  return state.openHolds.some((t) => t.side === "buy" && t.price < sellPrice - 1e-12);
-}
-
 function fillAnchor(state: EngineState): number | null {
   if (state.lastFillPrice && state.lastFillPrice > 0) return state.lastFillPrice;
   return null;
@@ -813,14 +805,11 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     if (isFlat(state) || state.position.size <= 0) return { reason: "flat — no sells (no shorts)" };
     const aboveEntry = plusPnlSell(state, target);
     const closingPlus = opts.closePlus === true && (state.plusPack?.buyPrice ?? 0) > 0 && target > (state.plusPack?.buyPrice ?? 0);
-    if (!aboveEntry && !boughtUnder(state, target) && !opts.allowUnderwater && !closingPlus) {
-      return {
-        reason: `below entry ${state.position.entry.toFixed(state.config.market.priceDecimals)} and no buy under this sell — will not close in minus`,
-      };
-    }
-    const atCap = !underBuyCap(state);
-    if (atCap && !aboveEntry && !opts.allowUnderwater && !closingPlus) {
-      return { reason: `buy-cap — sell only +PnL above entry ${state.position.entry.toFixed(state.config.market.priceDecimals)}` };
+    if (!aboveEntry && !opts.allowUnderwater && !closingPlus) {
+      const entry = state.position.entry.toFixed(state.config.market.priceDecimals);
+      return underBuyCap(state)
+        ? { reason: `below entry ${entry} — will not close in minus` }
+        : { reason: `buy-cap — sell only +PnL above entry ${entry}` };
     }
   }
 
@@ -1595,7 +1584,7 @@ function canSellInPlus(state: EngineState): boolean {
   if (isFlat(state) || state.position.size <= 0) return false;
   const levels = fillAnchor(state) ? validLevels(state) : null;
   const prices = [levels?.sell ?? 0, state.mark];
-  return prices.some((px) => px > 0 && (plusPnlSell(state, px) || boughtUnder(state, px)));
+  return prices.some((px) => px > 0 && plusPnlSell(state, px));
 }
 
 function totalCapUsd(state: EngineState): number {

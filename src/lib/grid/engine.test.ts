@@ -2243,8 +2243,29 @@ describe("SPCX accumulate", () => {
     const buy = s.orders.find((o) => o.side === "buy");
     assert.ok(buy, "the sleeve cap does not block the 3 tickets");
     assert.ok(Math.abs(buy!.notional - 75) < 2, `3 × $25 at the market, got ${buy?.notional}`);
-    assert.equal(s.plusPack?.bought, false);
+    assert.equal(s.orders.filter((o) => o.side === "buy").length, 1, "only the ticket buy, no extra bid");
     assert.ok(!s.orders.some((o) => o.side === "sell"), "no sell until the buy fills");
+    s.orders.push({
+      id: "extra-1",
+      side: "sell",
+      price: 150,
+      qty: 0.2,
+      notional: 30,
+      placedAt: 1,
+      mine: true,
+    });
+    s.orders.push({
+      id: "extra-2",
+      side: "buy",
+      price: 130,
+      qty: 0.2,
+      notional: 26,
+      placedAt: 1,
+      mine: true,
+    });
+    step(s, { now: 3_000, mark: 140 });
+    assert.ok(!s.orders.some((o) => o.id === "extra-1" || o.id === "extra-2"), "the two extras are cancelled");
+    assert.equal(s.orders.filter((o) => o.side === "buy").length, 1);
     s.lastFillSide = "buy";
     s.lastFillPrice = s.plusPack!.buyPrice;
     s.lastFillAt = s.now;
@@ -2253,6 +2274,41 @@ describe("SPCX accumulate", () => {
     const sells = s.orders.filter((o) => o.side === "sell");
     assert.equal(sells.length, 1, "one sell after the buy, not all three");
     assert.ok(sells[0]!.price > s.plusPack!.buyPrice);
+  });
+
+  it("ANT tickets use ANT's own level, then cancel extras", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    s.lastFillPrice = 120;
+    s.lastFillAt = 1;
+    s.lastFillSide = "sell";
+    s.position = { size: 20, entry: 150 };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 120 });
+    assert.equal(s.plusPack?.tickets, 3);
+    assert.equal(s.orders.filter((o) => o.side === "buy").length, 1);
+    s.orders.push({
+      id: "ant-extra",
+      side: "sell",
+      price: 130,
+      qty: 0.2,
+      notional: 26,
+      placedAt: 1,
+      mine: true,
+      holdUntilFill: true,
+    });
+    step(s, { now: 3_000, mark: 120 });
+    assert.ok(!s.orders.some((o) => o.id === "ant-extra"), "a second order is extra on ANT too");
+    s.lastFillSide = "buy";
+    s.lastFillPrice = s.plusPack!.buyPrice;
+    s.lastFillAt = s.now;
+    s.plusPack!.filled = 0;
+    s.orders = s.orders.filter((o) => o.side !== "buy");
+    step(s, { now: 4_000, mark: 120 });
+    const sell = s.orders.find((o) => o.side === "sell");
+    assert.ok(sell);
+    const up = upLevel(s.plusPack!.buyPrice, ANT.defaultFactor, ANT.priceDecimals);
+    assert.ok(Math.abs(sell!.price - up) < 0.02, "the sell is one ANT level above the buy");
+    assert.equal(s.orders.filter((o) => o.side === "sell").length, 1);
   });
 
   it("a capped book still buys the 3 tickets during an impulse when the total is not full", () => {

@@ -330,7 +330,7 @@ function saveSettings(book: {
     impulseExtreme: number | null;
     stallSince: number | null;
     stallHigh: number | null;
-    plusPack: { buyPrice: number; tickets: number; sellPrices: number[]; openedAt: number; bought: boolean; sold: number } | null;
+    plusPack: { buyPrice: number; tickets: number; sellPrices: number[]; openedAt: number; bought: boolean; filled: number; sold: number } | null;
     openHolds: Array<{ side: string; price: number; qty: number; reduceOnly?: boolean; parked?: boolean }>;
     relief: { qty: number; baselinePos: number; price: number } | null;
     upProbe: boolean;
@@ -374,6 +374,7 @@ function saveSettings(book: {
     plusSells: book.engine.plusPack?.sellPrices,
     plusOpenedAt: book.engine.plusPack?.openedAt,
     plusBought: book.engine.plusPack?.bought || undefined,
+    plusFilled: book.engine.plusPack?.filled || undefined,
     plusSold: book.engine.plusPack?.sold || undefined,
     open_holds: book.engine.openHolds.length
       ? book.engine.openHolds.map((t) => ({
@@ -500,6 +501,7 @@ function makeBook(market: MarketProfile): Book {
       sellPrices: plusSells,
       openedAt: Number(savedM?.plusOpenedAt) > 0 ? Number(savedM?.plusOpenedAt) : 0,
       bought: savedM?.plusBought === true,
+      filled: Number(savedM?.plusFilled) > 0 ? Number(savedM.plusFilled) : 0,
       sold: Number(savedM?.plusSold) > 0 ? Number(savedM.plusSold) : 0,
     };
   }

@@ -196,8 +196,16 @@ export type EngineState = {
   stallHeldMs: number | null;
   /** One-ticket reduce-only sell placed because the buy cap blocked a dump buy. */
   relief: { qty: number; baselinePos: number; price: number } | null;
-  /** Market buy of up to 3 tickets. Sells start only after that buy fills, one level at a time. */
-  plusPack: { buyPrice: number; tickets: number; sellPrices: number[]; openedAt: number; bought: boolean; sold: number } | null;
+  /** Market buy of up to 3 tickets. `filled` is how many really bought. Sells follow one at a time. */
+  plusPack: {
+    buyPrice: number;
+    tickets: number;
+    sellPrices: number[];
+    openedAt: number;
+    bought: boolean;
+    filled: number;
+    sold: number;
+  } | null;
   foreignMargin: number;
   /** Long notional of every book. 0 means this book only. Equity ×3 is the account cap. */
   portfolioUsedUsd: number;

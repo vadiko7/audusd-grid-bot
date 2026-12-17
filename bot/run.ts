@@ -14,6 +14,7 @@ import {
   step,
   buyCapUsd,
   buyUsedUsd,
+  plusStatus,
   restoreOrderLog,
 } from "../src/lib/grid/engine.ts";
 import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent, OrderRecord } from "../src/lib/grid/types.ts";
@@ -65,11 +66,16 @@ function fmtDur(ms: number): string {
 
 function stallClockText(engine: EngineState, now: number): string {
   const limit = engine.config.market.coolStallMs;
+  const dec = engine.config.market.priceDecimals;
   const hot = engine.impulse === "buy" || engine.impulse === "sell";
-  if (!hot || engine.stallSince == null || !(engine.stallHigh != null && engine.stallHigh > 0)) return "clock off";
-  const elapsed = Math.max(0, now - engine.stallSince);
-  const px = engine.stallHigh.toFixed(engine.config.market.priceDecimals);
-  return `clock ${fmtDur(elapsed)}/${fmtDur(limit)} extreme ${px}`;
+  if (hot && engine.stallSince != null && engine.stallHigh != null && engine.stallHigh > 0) {
+    const elapsed = Math.max(0, now - engine.stallSince);
+    return `clock ${fmtDur(elapsed)}/${fmtDur(limit)} extreme ${engine.stallHigh.toFixed(dec)}`;
+  }
+  if (engine.stallHeldExtreme != null && engine.stallHeldExtreme > 0) {
+    return `slowed ${fmtDur(engine.stallHeldMs ?? 0)}/${fmtDur(limit)} extreme ${engine.stallHeldExtreme.toFixed(dec)}`;
+  }
+  return "clock off";
 }
 
 const envFile = loadDotEnv();
@@ -359,7 +365,8 @@ function saveSettings(book: {
     impulseOrigin: book.engine.impulseOrigin ?? undefined,
     impulseExtreme: book.engine.impulseExtreme ?? undefined,
     stallSince: book.engine.stallSince ?? undefined,
-    stallExtreme: book.engine.stallHigh ?? undefined,
+    stallExtreme: book.engine.stallHigh ?? book.engine.stallHeldExtreme ?? undefined,
+    stallHeldMs: book.engine.stallHeldMs ?? undefined,
     plusBuy: book.engine.plusPack?.buyPrice,
     plusTickets: book.engine.plusPack?.tickets,
     plusSells: book.engine.plusPack?.sellPrices,
@@ -474,6 +481,10 @@ function makeBook(market: MarketProfile): Book {
     engine.stallSince = stallSince;
     engine.stallHigh = stallExtreme;
     engine.stallLow = stallExtreme;
+  } else if (Number.isFinite(stallExtreme) && stallExtreme > 0) {
+    engine.stallHeldExtreme = stallExtreme;
+    const held = Number(savedM?.stallHeldMs);
+    engine.stallHeldMs = Number.isFinite(held) && held >= 0 ? held : 0;
   }
   const plusBuy = Number(savedM?.plusBuy);
   const plusTicketsN = Number(savedM?.plusTickets);
@@ -811,8 +822,9 @@ async function tick() {
         const cap = buyCapUsd(book.engine);
         const used = buyUsedUsd(book.engine);
         const clock = stallClockText(book.engine, now);
+        const pack = plusStatus(book.engine);
         log(
-          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% ${clock} cap ${used.toFixed(0)}/${cap.toFixed(0)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
+          `${m.symbol} watch mark ${book.mark.toFixed(m.priceDecimals)} age ${age}s impulse ${book.engine.impulse} Δ ${book.engine.impulseDeltaPct.toFixed(2)}% ${clock} pack ${pack} cap ${used.toFixed(0)}/${cap.toFixed(0)} lastFill ${lf ? lf.toFixed(m.priceDecimals) : "none"} working ${working || "none"}`,
         );
       }
     }

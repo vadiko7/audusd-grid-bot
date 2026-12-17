@@ -2629,6 +2629,9 @@ describe("proximity leftovers", () => {
     step(s, { now: stallAt, mark: dip, live: live(dip) });
     assert.equal(s.impulse, "none");
     assert.equal(s.impulseArmNext, null);
+    const shown = snapshotPublic(s);
+    assert.ok(shown.stallExtreme && shown.stallExtreme > 0, "the last extreme stays on the block after the clock slows");
+    assert.ok(shown.stallElapsedMs > 0);
     assert.ok(s.logs.some((l) => l.message.includes("stall inside one level (30m book)")));
     assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
     const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");

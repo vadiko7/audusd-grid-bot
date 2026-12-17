@@ -115,6 +115,8 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     stallSince: null,
     stallHigh: null,
     stallLow: null,
+    stallHeldExtreme: null,
+    stallHeldMs: null,
     relief: null,
     plusPack: null,
     foreignMargin: 0,
@@ -1868,6 +1870,10 @@ function seedStall(state: EngineState) {
 }
 
 function resetStall(state: EngineState) {
+  if (state.stallHigh != null && state.stallHigh > 0) {
+    state.stallHeldExtreme = state.stallHigh;
+    state.stallHeldMs = state.stallSince != null ? Math.max(0, state.now - state.stallSince) : 0;
+  }
   state.stallSince = null;
   state.stallHigh = null;
   state.stallLow = null;
@@ -2773,6 +2779,16 @@ export function step(state: EngineState, input: StepInput): EngineState {
   return state;
 }
 
+export function plusStatus(state: EngineState): string {
+  if (state.plusPack) return `${state.plusPack.tickets} @ ${state.plusPack.buyPrice}`;
+  if (!isAccumulate(state) || !(state.position.size > 0) || !(state.mark > 0)) return "off";
+  const longN = state.position.size * state.mark;
+  if (longN + 1e-9 < buyCapUsd(state)) return "under cap";
+  if (canSellInPlus(state)) return "can sell";
+  if (plusTickets(state) < 1) return "total full";
+  return "waiting";
+}
+
 export function snapshotPublic(state: EngineState) {
   const mark = state.mark;
   const m = state.config.market;
@@ -2810,9 +2826,17 @@ export function snapshotPublic(state: EngineState) {
     stallElapsedMs:
       (state.impulse === "buy" || state.impulse === "sell") && state.stallSince != null
         ? Math.max(0, state.now - state.stallSince)
-        : 0,
+        : (state.stallHeldMs ?? 0),
     stallLimitMs: state.config.market.coolStallMs,
-    stallExtreme: state.stallHigh != null && state.stallHigh > 0 ? state.stallHigh : null,
+    stallExtreme:
+      state.stallHigh != null && state.stallHigh > 0
+        ? state.stallHigh
+        : state.stallHeldExtreme != null && state.stallHeldExtreme > 0
+          ? state.stallHeldExtreme
+          : null,
+    plusTickets: state.plusPack?.tickets ?? 0,
+    plusPrice: state.plusPack?.buyPrice ?? null,
+    plusStatus: plusStatus(state),
     spacingPct: state.spacingPct,
     factor: state.factor,
     atrPct: state.atrPct,

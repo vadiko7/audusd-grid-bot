@@ -191,6 +191,9 @@ export type EngineState = {
   stallSince: number | null;
   stallHigh: number | null;
   stallLow: number | null;
+  /** Kept after the clock cools, so the block still shows the last extreme. */
+  stallHeldExtreme: number | null;
+  stallHeldMs: number | null;
   /** One-ticket reduce-only sell placed because the buy cap blocked a dump buy. */
   relief: { qty: number; baselinePos: number; price: number } | null;
   /** Market buy of up to 3 tickets, plus the higher levels that close it in profit. */

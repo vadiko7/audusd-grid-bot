@@ -97,7 +97,14 @@ describe("geometry", () => {
       if (m.strategy !== "accumulate") continue;
       assert.equal(m.proximityMult, 1.25, m.symbol);
       assert.equal(m.proximityMinPct, m.proximityMult * m.defaultSpacingPct, m.symbol);
-      const clock = m.symbol === "ETH" || m.symbol === "BTC" ? 90_000 : m.symbol === "XAU" ? 4 * 60_000 : 30 * 60_000;
+      const clock =
+        m.symbol === "ETH" || m.symbol === "BTC"
+          ? 90_000
+          : m.symbol === "XAU"
+            ? 4 * 60_000
+            : m.symbol === "NATGAS"
+              ? 15 * 60_000
+              : 30 * 60_000;
       assert.equal(m.coolStallMs, clock, m.symbol);
     }
   });

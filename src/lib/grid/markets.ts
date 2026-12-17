@@ -122,7 +122,7 @@ export const NATGAS: MarketProfile = {
   impulseTriggerPct: 0.45,
   impulseCoolPct: 0.25,
   impulseWindowMs: 50_000,
-  coolStallMs: 30 * 60_000,
+  coolStallMs: 15 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 0.9375,
   proximityMaxPct: 0.9375,

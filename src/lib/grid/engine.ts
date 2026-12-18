@@ -487,7 +487,6 @@ function ensureJournalRows(state: EngineState) {
   for (const order of state.orders) {
     if (order.id.startsWith("pending:")) continue;
     if (state.cancelSentAt[order.id] || state.cancelledIds.includes(order.id)) continue;
-    if (lastCancelAt(state, order.id) != null && state.now - (lastCancelAt(state, order.id) ?? 0) < 120_000) continue;
     const row = state.orderLog.find(
       (r) =>
         r.status === "open" &&
@@ -521,7 +520,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   state.foreignMargin = Number.isFinite(live.foreignMargin) ? Math.max(0, live.foreignMargin) : 0;
   const prev = state.orders;
   const cancelled = new Set(state.cancelledIds);
-  const RETRY_MS = 60_000;
+  const RETRY_MS = 2_000;
   const liveIds = new Set(live.orders.map((o) => o.id));
   for (const id of Object.keys(state.cancelSentAt)) {
     if (!liveIds.has(id)) delete state.cancelSentAt[id];
@@ -597,7 +596,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   while (pool.length) {
     const cand = pool
       .filter((o) => !filledIds.has(o.id) && budget * dirOf(o) > eps && Math.abs(budget) >= o.qty * 0.85)
-      .sort((a, b) => Math.abs(a.price - state.mark) - Math.abs(b.price - state.mark))[0];
+      .sort((a, b) => Math.abs(Math.abs(budget) - a.qty) - Math.abs(Math.abs(budget) - b.qty))[0];
     if (!cand) break;
     filledIds.add(cand.id);
     budget -= dirOf(cand) * cand.qty;
@@ -636,8 +635,9 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     if (o.side === "sell") rememberSoldRung(state, o.price);
   }
   if (state.fillsThisCycle.length) {
+    const moved = Math.abs(nextSize - prevSize);
     const latest = state.fillsThisCycle.reduce((a, b) =>
-      Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b,
+      Math.abs(a.qty - moved) <= Math.abs(b.qty - moved) ? a : b,
     );
     state.lastFillPrice = latest.price;
     state.lastFillSide = latest.side;
@@ -1516,16 +1516,6 @@ function cancelAll(state: EngineState, reason: string) {
   pushLog(state, "clean", `clean ${n} bot limit(s) on ${state.config.market.symbol} — ${reason} (foreign orders left)`);
 }
 
-function lastCancelAt(state: EngineState, id: string): number | null {
-  let at: number | null = null;
-  for (const row of state.orderLog) {
-    if (row.status !== "canceled" || row.closedAt == null) continue;
-    if (row.exchangeId !== id && row.id !== id) continue;
-    if (at == null || row.closedAt > at) at = row.closedAt;
-  }
-  return at;
-}
-
 function dropOrder(state: EngineState, order: GridOrder, why: string) {
   if (!isMineOrder(order)) return;
   const releaseHold = /disarm|flatten|proximity|left the mark|keep 2|slide|cool replace|switch replace|extra|sum|wrong side/i.test(why);
@@ -1535,9 +1525,6 @@ function dropOrder(state: EngineState, order: GridOrder, why: string) {
   }
   if (isHoldOrder(order) || releaseHold) forgetOpenHold(state, order);
   if (state.cancelledIds.includes(order.id)) return;
-  const closedAt = lastCancelAt(state, order.id);
-  if (closedAt != null && state.now - closedAt < 10_000) return;
-  const again = closedAt != null && state.now - closedAt < 120_000;
   state.cancelledIds.push(order.id);
   emit(state, {
     type: "cancel",
@@ -1546,7 +1533,6 @@ function dropOrder(state: EngineState, order: GridOrder, why: string) {
     price: order.price,
     why,
   });
-  if (again) return;
   const m = state.config.market;
   pushLog(
     state,
@@ -3078,10 +3064,7 @@ function runArmedCycle(state: EngineState) {
         postFillMissed(state, fill);
       }
     } else if (state.fillsThisCycle.length) {
-      const latest = state.fillsThisCycle.reduce((a, b) =>
-        Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b,
-      );
-      postFillMissed(state, latest);
+      for (const fill of state.fillsThisCycle) postFillMissed(state, fill);
     }
   }
 

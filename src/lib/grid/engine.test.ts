@@ -2551,6 +2551,31 @@ describe("portfolio sleeves", () => {
     assert.ok(!s.orders.some((o) => o.side === "buy" && !o.holdUntilFill), "the buy bunch covers that side");
   });
 
+  it("ANT closes the other half after a fill, including a partial", () => {
+    const s = createInitialState({ market: ANT, startingEquity: 10_000 });
+    const anchor = 137;
+    const lv = levelsFromAnchor(anchor, ANT, ANT.defaultFactor);
+    s.lastFillPrice = anchor;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 1, entry: 130 };
+    const buy = { id: "ant-buy", side: "buy" as const, price: lv.buy, qty: 0.2, notional: 25, placedAt: 1, mine: true };
+    const sell = { id: "ant-sell", side: "sell" as const, price: lv.sell, qty: 0.18, notional: 25, placedAt: 1, mine: true };
+    setArmed(s, true);
+    const book = (orders: GridOrder[], size: number) =>
+      liveAccount({
+        equity: 10_000,
+        position: { size, entry: 130 },
+        positionNotional: size * anchor,
+        orders,
+      });
+    step(s, { now: 2_000, mark: anchor, live: book([buy, sell], 1) });
+    step(s, { now: 3_000, mark: lv.buy, live: book([{ ...buy, qty: 0.05 }, sell], 1.15) });
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ant-sell"), "the unfilled half is closed");
+    assert.ok(!s.orders.some((o) => o.id === "ant-sell"));
+    assert.ok(s.orders.some((o) => o.side === "sell" && !o.holdUntilFill), "a new sell is placed around the fill");
+  });
+
   it("a leftover order is cancelled and the live ±1 is placed", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 10_000 });
     s.lastFillPrice = 140;

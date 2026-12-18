@@ -631,6 +631,23 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     applyBuyLot(state, fill.side, fill.price, fill.qty);
     if (o.side === "sell") rememberSoldRung(state, o.price);
   }
+  for (const prevOrder of prev) {
+    if (!isMineOrder(prevOrder) || filledIds.has(prevOrder.id)) continue;
+    const live = liveOpen.find((o) => o.id === prevOrder.id);
+    if (!live || !(live.qty > 0) || !(prevOrder.qty > live.qty + 1e-8)) continue;
+    const qty = prevOrder.qty - live.qty;
+    const fill: Fill = {
+      orderId: prevOrder.id,
+      side: prevOrder.side,
+      price: prevOrder.price,
+      qty,
+      ts: state.now,
+    };
+    state.fillsThisCycle.push(fill);
+    noteRealBuy(state, fill, isHoldOrder(prevOrder));
+    applyBuyLot(state, fill.side, fill.price, fill.qty);
+    if (fill.side === "sell") rememberSoldRung(state, fill.price);
+  }
   if (state.fillsThisCycle.length) {
     const latest = state.fillsThisCycle.reduce((a, b) =>
       Math.abs(a.price - state.mark) <= Math.abs(b.price - state.mark) ? a : b,
@@ -2053,11 +2070,12 @@ function postFillMissed(state: EngineState, fill: Fill) {
   const m = state.config.market;
   const { sell: up0, buy: down } = levelsFromAnchor(fill.price, m, state.factor);
   const up = liveSellTarget(state, up0);
-  // The other ±1 did not fill. Cancel it. A bunch is not that leftover.
+  // The other ±1 did not fill. Cancel that half. A bunch is not that leftover.
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
+    const otherHalf = order.side !== fill.side;
     const stillTheLevel = sameRung(order.price, up, state.factor) || sameRung(order.price, down, state.factor);
-    if (stillTheLevel) continue;
+    if (!otherHalf && stillTheLevel) continue;
     suppressPendingPlace(state, order);
     dropOrder(state, order, "±1 leftover — other side filled");
     state.orders = state.orders.filter((o) => o.id !== order.id);

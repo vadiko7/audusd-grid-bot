@@ -86,6 +86,7 @@ const SETTINGS_PATH = path.join(ROOT, "data/settings.json");
 const OWNED_PATH = path.join(ROOT, "data/owned.json");
 const ORDER_CSV_PATH = path.join(ROOT, "data/orders.csv");
 const ORDER_JSONL_PATH = path.join(ROOT, "data/orders.jsonl");
+const BLOT_PATH = path.join(ROOT, "data/blotter.jsonl");
 const FILL_JSONL_PATH = path.join(ROOT, "history/fills.jsonl");
 const FILL_CSV_PATH = path.join(ROOT, "history/fills.csv");
 
@@ -436,6 +437,7 @@ type Book = {
   workingAll: { id: string; notional: number }[];
   manuals: GridOrder[];
   giveUp: Set<string>;
+  blotKey: string;
 };
 
 function makeBook(market: MarketProfile): Book {
@@ -541,7 +543,7 @@ function makeBook(market: MarketProfile): Book {
     engine.positionTracked = true;
   }
   const persisted = loadOwned()[market.symbol] ?? emptyOwned();
-  return { market, engine, mark: 0, markAt: 0, live: null, owned: persisted, lastManualSkip: -1, workingAll: [], manuals: [], giveUp: new Set() };
+  return { market, engine, mark: 0, markAt: 0, live: null, owned: persisted, lastManualSkip: -1, workingAll: [], manuals: [], giveUp: new Set(), blotKey: "" };
 }
 
 const books = profiles.map(makeBook);
@@ -844,6 +846,7 @@ async function tick() {
       });
         if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked) saveSettings(book);
     }
+    for (const book of books) flushBlotter(book);
     flushOrderLog();
     drainAndSend();
     if (now - lastBeat > 20_000) {
@@ -1102,6 +1105,40 @@ function splitCsv(line: string): string[] {
   }
   out.push(cur);
   return out;
+}
+
+function flushBlotter(book: Book) {
+  const logs = book.engine.logs;
+  if (!logs.length) return;
+  let start = 0;
+  if (book.blotKey) {
+    for (let i = logs.length - 1; i >= 0; i--) {
+      const line = logs[i]!;
+      if (`${line.ts}|${line.message}` === book.blotKey) {
+        start = i + 1;
+        break;
+      }
+    }
+  }
+  if (start >= logs.length) return;
+  const fresh = logs.slice(start);
+  mkdirSync(path.dirname(BLOT_PATH), { recursive: true });
+  appendFileSync(
+    BLOT_PATH,
+    fresh
+      .map((line) =>
+        JSON.stringify({
+          symbol: book.market.symbol,
+          ts: line.ts,
+          time: new Date(line.ts).toISOString(),
+          level: line.level,
+          message: line.message,
+        }),
+      )
+      .join("\n") + "\n",
+  );
+  const last = fresh[fresh.length - 1]!;
+  book.blotKey = `${last.ts}|${last.message}`;
 }
 
 function flushOrderLog() {
@@ -1379,13 +1416,18 @@ async function main() {
           if (
             l.level === "gate" ||
             l.level === "place" ||
+            l.level === "impulse" ||
+            l.level === "clean" ||
             l.message.includes("lastFill") ||
             l.message.includes("armed") ||
-            l.message.includes("±1")
+            l.message.includes("±1") ||
+            l.message.includes("bunch") ||
+            l.message.includes("cool")
           ) {
             log(`${book.market.symbol} ${l.message}`);
           }
         }
+        flushBlotter(book);
       }
       lastAccount = Date.now();
       flushOrderLog();

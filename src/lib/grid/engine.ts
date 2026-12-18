@@ -3227,8 +3227,8 @@ export function snapshotPublic(state: EngineState) {
     flat: isFlat(state),
     fillsThisCycle: state.fillsThisCycle,
     orderLog: [
-      ...state.orderLog.filter((r) => r.status === "filled").slice(-24),
-      ...state.orderLog.filter((r) => r.status === "canceled").slice(-24),
+      ...state.orderLog.filter((r) => r.status === "filled").slice(-120),
+      ...state.orderLog.filter((r) => r.status === "canceled").slice(-40),
       ...state.orderLog.filter((r) => r.status === "open"),
     ],
     markHistory: state.markHistory,

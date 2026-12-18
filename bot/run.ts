@@ -19,7 +19,7 @@ import {
   totalUsedUsd,
   restoreOrderLog,
 } from "../src/lib/grid/engine.ts";
-import type { EngineAction, EngineState, GridOrder, LiveAccount, OrderEvent, OrderRecord } from "../src/lib/grid/types.ts";
+import type { EngineAction, EngineState, GridOrder, LiveAccount, LogLevel, OrderEvent, OrderRecord } from "../src/lib/grid/types.ts";
 import { sameRung, baseQty } from "../src/lib/grid/math.ts";
 import { fetchAccount, fetchActiveOrders, fetchMark, restBlockedFor, restReady, sendTx } from "./rest.ts";
 import { createAuthToken, dropSigner, refreshNonce, signCancelOrder, signCreateLimit, type LighterCreds } from "./signer.ts";
@@ -547,6 +547,7 @@ function makeBook(market: MarketProfile): Book {
 }
 
 const books = profiles.map(makeBook);
+loadBlotter();
 const bySymbol = new Map(books.map((b) => [b.market.symbol, b]));
 
 function bookOf(symbol: string | null): Book | undefined {
@@ -1105,6 +1106,31 @@ function splitCsv(line: string): string[] {
   }
   out.push(cur);
   return out;
+}
+
+function loadBlotter() {
+  if (!existsSync(BLOT_PATH)) return;
+  const by = new Map<string, { ts: number; level: LogLevel; message: string }[]>();
+  for (const line of readFileSync(BLOT_PATH, "utf8").split(/\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const row = JSON.parse(trimmed) as { symbol?: string; ts?: number; level?: LogLevel; message?: string };
+      if (!row.symbol || !row.message || !(row.ts && row.ts > 0)) continue;
+      const list = by.get(row.symbol) ?? [];
+      list.push({ ts: row.ts, level: row.level ?? "info", message: row.message });
+      by.set(row.symbol, list);
+    } catch {
+      continue;
+    }
+  }
+  for (const book of books) {
+    const rows = (by.get(book.market.symbol) ?? []).slice(-400);
+    if (!rows.length) continue;
+    book.engine.logs = rows.map((row) => ({ ts: row.ts, level: row.level, message: row.message }));
+    const last = rows[rows.length - 1]!;
+    book.blotKey = `${last.ts}|${last.message}`;
+  }
 }
 
 function flushBlotter(book: Book) {

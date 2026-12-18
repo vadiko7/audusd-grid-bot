@@ -2366,8 +2366,8 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 138.5 });
     assert.equal(s.impulse, "sell");
-    assert.equal(s.plusPack?.tickets, 3);
-    assert.ok(s.orders.some((o) => o.side === "buy" && Math.abs(o.notional - 75) < 2));
+    assert.equal(s.plusPack, null);
+    assert.ok(!s.orders.some((o) => o.side === "buy"), "no new 3-ticket buy while the impulse is on");
   });
 
   it("a long already in plus keeps the small sell and does not buy 3 at the market", () => {
@@ -2523,7 +2523,7 @@ describe("portfolio sleeves", () => {
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
     s.lastFillSide = "sell";
-    s.impulseAnchor = 130;
+    s.impulseAnchor = 140;
     s.position = { size: 40, entry: 200 };
     setArmed(s, true);
     step(s, { now: 2_000, mark: 140 });

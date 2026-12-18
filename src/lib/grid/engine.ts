@@ -937,12 +937,16 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
 
   if (acc && side === "sell") {
     if (isFlat(state) || state.position.size <= 0) return { reason: "flat — no sells (no shorts)" };
-    const closingPlus =
+    const loggedBuys = state.orderLog.some((r) => r.status === "filled" && r.side === "buy" && r.qty > 0 && r.price > 0);
+    const lots = (loggedBuys ? openBuyLots(state) : state.buyLots).filter((lot) => lot.qty > 1e-9);
+    const lotAbove = lots.some((lot) => !(lot.price < target - 1e-12));
+    const closingPack =
       opts.closePlus === true &&
       state.plusPack != null &&
       state.plusPack.bought &&
-      target > state.plusPack.buyPrice;
-    if (!buyUnder(state, target) && !opts.allowUnderwater && !closingPlus) {
+      target > state.plusPack.buyPrice &&
+      !lotAbove;
+    if (!buyUnder(state, target) && !opts.allowUnderwater && !closingPack) {
       return { reason: `no buy under ${target.toFixed(state.config.market.priceDecimals)} — will not sell` };
     }
   }
@@ -1818,8 +1822,14 @@ function noteRealBuy(state: EngineState, fill: Fill, bunch: boolean) {
 function placePlusSells(state: EngineState) {
   const pack = state.plusPack;
   if (!pack || !pack.bought || pack.sold >= Math.floor(pack.filled + 1e-9)) return;
-  const px = pack.sellPrices[pack.sold];
+  if (state.impulse === "buy") return;
+  let px = pack.sellPrices[pack.sold];
   if (!(px > 0)) return;
+  const loggedBuys = state.orderLog.some((r) => r.status === "filled" && r.side === "buy" && r.qty > 0 && r.price > 0);
+  const high = (loggedBuys ? openBuyLots(state) : state.buyLots)
+    .filter((lot) => lot.qty > 1e-9)
+    .reduce((top, lot) => Math.max(top, lot.price), 0);
+  if (high > 0 && !(px > high)) px = upLevel(high, state.factor, state.config.market.priceDecimals);
   if (state.orders.some((o) => o.side === "sell" && sameRung(o.price, px, state.factor))) return;
   const m = state.config.market;
   const qty = roundQty(Math.min(baseQty(px, state.config.orderNotional, m.sizeDecimals), state.position.size), m.sizeDecimals);
@@ -1920,9 +1930,13 @@ function syncPlusPack(state: EngineState): void {
         return;
       }
     }
-    if (!pack.bought && plusTickets(state) >= 1) {
+    if (!pack.bought && plusTickets(state) >= 1 && state.impulse === "none") {
       const restingBuy = state.orders.some((o) => o.side === "buy" && sameRung(o.price, pack.buyPrice, state.factor));
-      if (!restingBuy) {
+      const nearBuy = state.orders.some(
+        (o) => isMineOrder(o) && o.side === "buy" && stepsAway(o.price, pack.buyPrice, state.factor) < 1 - 1e-9,
+      );
+      const aboveLastSell = state.lastFillSide === "sell" && (state.lastFillPrice ?? 0) > 0 && pack.buyPrice > state.lastFillPrice!;
+      if (!restingBuy && !nearBuy && !aboveLastSell) {
         placeLimit(state, "buy", pack.buyPrice, `plus-pack ${pack.tickets} lvl at market`, {
           qty: baseQty(pack.buyPrice, pack.tickets * ticket, state.config.market.sizeDecimals),
           notionalUsd: pack.tickets * ticket,
@@ -1940,10 +1954,13 @@ function syncPlusPack(state: EngineState): void {
     return;
   }
   if (canSellInPlus(state)) return;
+  if (state.impulse !== "none") return;
   const n = plusTickets(state);
   if (n < 1) return;
   const m = state.config.market;
   const buyPrice = roundPrice(state.mark, m.priceDecimals);
+  if (state.lastFillSide === "sell" && (state.lastFillPrice ?? 0) > 0 && buyPrice > state.lastFillPrice!) return;
+  if (state.orders.some((o) => isMineOrder(o) && o.side === "buy" && stepsAway(o.price, buyPrice, state.factor) < 1 - 1e-9)) return;
   const sellPrices: number[] = [];
   let px = buyPrice;
   for (let i = 0; i < n; i++) {
@@ -2227,7 +2244,13 @@ function updateImpulse(state: EngineState, input: StepInput) {
     !state.orders.some((o) => isHoldOrder(o) && !o.impulseProbe) &&
     state.openHolds.length === 0
   ) {
-    state.campaignBunched = false;
+    const ref =
+      state.campaignExtreme != null && state.campaignExtreme > 0 ? state.campaignExtreme : state.campaignOrigin;
+    const side = state.campaignSide;
+    if (ref != null && ref > 0 && (side === "buy" || side === "sell")) {
+      const pct = side === "buy" ? ((state.mark - ref) / ref) * 100 : ((ref - state.mark) / ref) * 100;
+      if (pct + 1e-9 >= state.spacingPct) state.campaignBunched = false;
+    }
   }
   const measuredFrom =
     state.impulse === "none"
@@ -2960,7 +2983,8 @@ function clearKnife(state: EngineState) {
   if (state.impulse === "none") return;
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || isHoldOrder(order)) continue;
-    if (isPlusPackOrder(state, order)) continue;
+    const packIntoKnife = state.impulse === "buy" && order.side === "sell" && isPlusPackOrder(state, order);
+    if (isPlusPackOrder(state, order) && !packIntoKnife) continue;
     suppressPendingPlace(state, order);
     dropOrder(state, order, "impulse — off the knife");
     state.orders = state.orders.filter((o) => o.id !== order.id);
@@ -2972,14 +2996,21 @@ function cleanPackExtras(state: EngineState) {
   if (!isAccumulate(state) || !pack || !(state.mark > 0)) return;
   const packLive = state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o));
   if (!packLive) return;
+  const targets = accumulateTargets(state);
   const drop: GridOrder[] = [];
   const packKept = { buy: false, sell: false };
+  const gridKept = { buy: false, sell: false };
   for (const order of state.orders) {
     if (!isMineOrder(order)) continue;
     if (isHoldOrder(order)) continue;
     if (isPlusPackOrder(state, order)) {
       if (packKept[order.side]) drop.push(order);
       else packKept[order.side] = true;
+      continue;
+    }
+    const onTarget = targets.some((t) => t.side === order.side && sameRung(t.price, order.price, state.factor));
+    if (onTarget && !gridKept[order.side]) {
+      gridKept[order.side] = true;
       continue;
     }
     drop.push(order);

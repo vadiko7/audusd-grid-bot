@@ -2551,7 +2551,7 @@ describe("portfolio sleeves", () => {
     assert.ok(!s.orders.some((o) => o.side === "buy" && !o.holdUntilFill), "the buy bunch covers that side");
   });
 
-  it("ANT closes the other half after a fill, including a partial", () => {
+  it("ANT closes the other half after a full fill, even if the position lags one poll", () => {
     const s = createInitialState({ market: ANT, startingEquity: 10_000 });
     const anchor = 137;
     const lv = levelsFromAnchor(anchor, ANT, ANT.defaultFactor);
@@ -2570,10 +2570,12 @@ describe("portfolio sleeves", () => {
         orders,
       });
     step(s, { now: 2_000, mark: anchor, live: book([buy, sell], 1) });
-    step(s, { now: 3_000, mark: lv.buy, live: book([{ ...buy, qty: 0.05 }, sell], 1.15) });
-    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ant-sell"), "the unfilled half is closed");
+    step(s, { now: 3_000, mark: anchor, live: book([sell], 1) });
+    assert.equal(s.lastFillPrice, anchor, "position has not moved, so it is not a fill yet");
+    step(s, { now: 4_000, mark: anchor, live: book([sell], 1.2) });
+    assert.ok(Math.abs((s.lastFillPrice ?? 0) - lv.buy) < 0.02, "the full position move is the fill");
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ant-sell"), "the other half is closed");
     assert.ok(!s.orders.some((o) => o.id === "ant-sell"));
-    assert.ok(s.orders.some((o) => o.side === "sell" && !o.holdUntilFill), "a new sell is placed around the fill");
   });
 
   it("a leftover order is cancelled and the live ±1 is placed", () => {

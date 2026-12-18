@@ -860,7 +860,11 @@ function liveBuyTarget(state: EngineState, start: number): number {
 function liveSellTarget(state: EngineState, start: number): number {
   const m = state.config.market;
   let px = start;
-  for (let i = 0; i < 6; i++) {
+  const loggedBuys = state.orderLog.some((r) => r.status === "filled" && r.side === "buy" && r.qty > 0 && r.price > 0);
+  const lots = (loggedBuys ? openBuyLots(state) : state.buyLots).filter((lot) => lot.qty > 1e-9);
+  const high = lots.reduce((top, lot) => Math.max(top, lot.price), 0);
+  if (high > 0 && !(px > high)) px = upLevel(high, state.factor, m.priceDecimals);
+  for (let i = 0; i < 8; i++) {
     const tradedThrough = state.mark > 0 && px < state.mark && stepsAway(px, state.mark, state.factor) > 0.25;
     if (!soldRungRecently(state, px) && !tradedThrough) return px;
     px = upLevel(px, state.factor, m.priceDecimals);
@@ -1844,7 +1848,14 @@ function syncPlusPack(state: EngineState): void {
   const bunchLive =
     state.orders.some((o) => isMineOrder(o) && isHoldOrder(o)) || state.openHolds.some((t) => !t.parked);
   if (bunchLive && underBuyCap(state, ticket)) {
-    if (state.plusPack) releasePlusPack(state, "plus-pack off — bunch is on the book");
+    const openPack = state.plusPack;
+    const sellsLeft =
+      openPack != null && openPack.bought && openPack.sold < Math.floor(openPack.filled + 1e-9);
+    if (sellsLeft) {
+      placePlusSells(state);
+      return;
+    }
+    if (openPack) releasePlusPack(state, "plus-pack off — bunch is on the book");
     return;
   }
   if (underBuyCap(state, ticket) && !stuck) {
@@ -2949,8 +2960,7 @@ function clearKnife(state: EngineState) {
   if (state.impulse === "none") return;
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || isHoldOrder(order)) continue;
-    const packSell = state.impulse === "buy" && order.side === "sell" && isPlusPackOrder(state, order);
-    if (isPlusPackOrder(state, order) && !packSell) continue;
+    if (isPlusPackOrder(state, order)) continue;
     suppressPendingPlace(state, order);
     dropOrder(state, order, "impulse — off the knife");
     state.orders = state.orders.filter((o) => o.id !== order.id);

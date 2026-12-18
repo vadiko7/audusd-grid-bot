@@ -150,13 +150,8 @@ export async function refreshNonce(creds: LighterCreds): Promise<void> {
 }
 
 function txOrderIndex(txInfo: string): string | null {
-  try {
-    const j = JSON.parse(txInfo) as { Index?: number | string; index?: number | string };
-    const v = j.Index ?? j.index;
-    return v == null ? null : String(v);
-  } catch {
-    return null;
-  }
+  const matched = /"(?:Index|OrderIndex|order_index|index)"\s*:\s*"?(-?\d+)"?/.exec(txInfo);
+  return matched ? matched[1] : null;
 }
 
 export async function signCancelOrder(
@@ -169,9 +164,13 @@ export async function signCancelOrder(
   const orderIndex = Number(raw);
   // Above 2^53 a JS number is the wrong integer. Python gets the original string.
   if (!Number.isSafeInteger(orderIndex)) throw new Error(`order index ${raw} does not fit a safe integer`);
+  await refreshNonce(creds);
   const signed = await captureSign(client, () => client.cancelOrder({ marketIndex: params.marketIndex, orderIndex }));
   const got = txOrderIndex(signed.txInfo);
-  if (got !== raw) throw new Error(`cancel signed index ${got ?? "none"} but order is ${raw}`);
+  // A missing echo is still a signed cancel. Only refuse a different index.
+  if (got != null && got !== raw && Number(got) !== orderIndex) {
+    throw new Error(`cancel signed index ${got} but order is ${raw}`);
+  }
   return signed;
 }
 

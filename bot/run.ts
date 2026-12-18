@@ -685,10 +685,15 @@ async function executeActions(book: Book, actions: EngineAction[]) {
     if (action.orderId.startsWith("pending:")) continue;
     if (book.giveUp.has(action.orderId)) continue;
     let sent = false;
-    try {
-      const signed = await signCancelOrder(creds, { marketIndex: m.marketId, orderIndex: action.orderId });
+    const clientIdx = book.live?.orders.find((o) => o.id === action.orderId)?.clientOrderIndex;
+    const tryIndex = async (orderIndex: string) => {
+      await refreshNonce(creds);
+      const signed = await signCancelOrder(creds, { marketIndex: m.marketId, orderIndex });
       const res = await sendTx({ ...signed, accountIndex: creds.accountIndex, apiKeyIndex: creds.apiKeyIndex });
-      log(`${m.symbol} tx cancel ${action.side} ${action.price.toFixed(m.priceDecimals)} ${action.orderId} ${res.hash ?? ""}`);
+      log(`${m.symbol} tx cancel ${action.side} ${action.price.toFixed(m.priceDecimals)} ${orderIndex} ${res.hash ?? ""}`);
+    };
+    try {
+      await tryIndex(action.orderId);
       sent = true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -698,6 +703,14 @@ async function executeActions(book: Book, actions: EngineAction[]) {
       if (result === "ok") {
         log(`${m.symbol} tx cancel ${action.side} ${action.price.toFixed(m.priceDecimals)} ${action.orderId}`);
         sent = true;
+      } else if (clientIdx && clientIdx > 0 && String(clientIdx) !== action.orderId) {
+        try {
+          await tryIndex(String(clientIdx));
+          sent = true;
+        } catch (err2) {
+          const msg2 = err2 instanceof Error ? err2.message : String(err2);
+          log(`${m.symbol} cancel client ${clientIdx} failed ${msg2.slice(0, 140)}`);
+        }
       } else {
         log(`${m.symbol} cancel failed ${action.orderId} ${result} — next tick`);
       }

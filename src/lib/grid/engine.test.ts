@@ -2574,8 +2574,13 @@ describe("portfolio sleeves", () => {
     assert.equal(s.lastFillPrice, anchor, "position has not moved, so it is not a fill yet");
     step(s, { now: 4_000, mark: anchor, live: book([sell], 1.2) });
     assert.ok(Math.abs((s.lastFillPrice ?? 0) - lv.buy) < 0.02, "the full position move is the fill");
-    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ant-sell"), "the other half is closed");
-    assert.ok(!s.orders.some((o) => o.id === "ant-sell"));
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "ant-sell"), "the old half is canceled");
+    assert.ok(
+      !s.actions.some((a) => a.type === "place" && a.side === "sell"),
+      "a new sell is rejected while the old half is still within distance",
+    );
+    step(s, { now: 6_000, mark: anchor, live: book([], 1.2) });
+    assert.ok(s.actions.some((a) => a.type === "place" && a.side === "sell"), "the half is missing, so the new sell is placed");
   });
 
   it("a leftover order is cancelled and the live ±1 is placed", () => {

@@ -515,6 +515,7 @@ function ensureJournalRows(state: EngineState) {
 }
 
 const goneWaiting = new WeakMap<EngineState, Array<GridOrder & { goneAt: number }>>();
+const bookThisPoll = new WeakMap<EngineState, GridOrder[]>();
 
 function ingestLive(state: EngineState, live: LiveAccount) {
   state.foreignMargin = Number.isFinite(live.foreignMargin) ? Math.max(0, live.foreignMargin) : 0;
@@ -692,6 +693,10 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   state.unrealizedPnl = live.unrealizedPnl;
   const merged = dedupRungs(state, [...liveOpen, ...stillPending]);
   state.orders = applyHoldFlags(state, prev, merged);
+  bookThisPoll.set(
+    state,
+    state.orders.filter((o) => !o.id.startsWith("pending:")),
+  );
   state.cancelledIds = [...stillCancelled];
   reopenMissingHolds(state);
   if (!state.lastFillPrice) {
@@ -863,6 +868,18 @@ function liveSellTarget(state: EngineState, start: number): number {
   return px;
 }
 
+function oldHalfOnBook(state: EngineState, target: number, side: Side): boolean {
+  const book = bookThisPoll.get(state) ?? [];
+  return book.some(
+    (o) =>
+      o.side === side &&
+      isMineOrder(o) &&
+      !isHoldOrder(o) &&
+      !isPlusPackOrder(state, o) &&
+      stepsAway(o.price, target, state.factor) <= 1.05,
+  );
+}
+
 function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungOnly?: boolean }): boolean {
   const prox = isAccumulate(state) ? accumulateProxPct(state) : 0;
   return state.orders.some((o) => {
@@ -962,6 +979,9 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
 
   if (hasNear(state, target, side, opts.rungOnly || opts.holdUntilFill ? { rungOnly: true } : undefined)) {
     return { reason: `proximity to existing @ ${target.toFixed(5)}`, extra: { target } };
+  }
+  if (!opts.holdUntilFill && oldHalfOnBook(state, target, side)) {
+    return { reason: `old half within distance @ ${target.toFixed(5)}`, extra: { target } };
   }
 
   if (state.impulse !== "none" && !opts.allowImpulse) {
@@ -2073,22 +2093,26 @@ function postFillMissed(state: EngineState, fill: Fill) {
     if (!otherHalf && stillTheLevel) continue;
     suppressPendingPlace(state, order);
     dropOrder(state, order, "±1 leftover — other side filled");
-    state.orders = state.orders.filter((o) => o.id !== order.id);
+    // Live: the cancel may not have landed. Keep the half in the book so the new
+    // order is rejected until a later poll shows it missing.
+    if (state.accountSource !== "live") {
+      state.orders = state.orders.filter((o) => o.id !== order.id);
+    }
   }
   if (isAccumulate(state)) {
     if (state.impulse === "buy") return;
     if (state.impulse !== "none") {
       pushLog(state, "impulse", `post-fill skip new buys until impulse cools (anchor ${fill.price.toFixed(m.priceDecimals)})`);
-      if (!isFlat(state) && !hasNear(state, up, "sell", { rungOnly: true })) {
-        placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, rungOnly: true, allowStackedHold: true });
+      if (!isFlat(state) && !hasNear(state, up, "sell")) {
+        placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, allowStackedHold: true });
       }
       return;
     }
-    if (!isFlat(state) && !hasNear(state, up, "sell", { rungOnly: true })) {
-      placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, rungOnly: true, allowStackedHold: true });
+    if (!isFlat(state) && !hasNear(state, up, "sell")) {
+      placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, allowStackedHold: true });
     }
-    if (underBuyCap(state) && !upLegOpen(state) && !buyTooDeep(state, down) && !hasNear(state, down, "buy", { rungOnly: true })) {
-      placeLimit(state, "buy", down, "post-fill −1", { rungOnly: true, allowStackedHold: true });
+    if (underBuyCap(state) && !upLegOpen(state) && !buyTooDeep(state, down) && !hasNear(state, down, "buy")) {
+      placeLimit(state, "buy", down, "post-fill −1", { allowStackedHold: true });
     }
     return;
   }
@@ -2096,8 +2120,8 @@ function postFillMissed(state: EngineState, fill: Fill) {
     pushLog(state, "impulse", `post-fill skip new ±1 until impulse cools (anchor ${fill.price.toFixed(m.priceDecimals)})`);
     return;
   }
-  if (!hasNear(state, up, "sell", { rungOnly: true })) placeLimit(state, "sell", up, "post-fill +1", { rungOnly: true });
-  if (!hasNear(state, down, "buy", { rungOnly: true })) placeLimit(state, "buy", down, "post-fill −1", { rungOnly: true });
+  if (!hasNear(state, up, "sell")) placeLimit(state, "sell", up, "post-fill +1");
+  if (!hasNear(state, down, "buy")) placeLimit(state, "buy", down, "post-fill −1");
 }
 
 function lockFixedSpacing(state: EngineState) {
@@ -2996,7 +3020,9 @@ function settleWorking(state: EngineState) {
       dropOrder(state, order, "±1 leftover — other side filled");
     }
     const ids = new Set(stale.map((o) => o.id));
-    state.orders = state.orders.filter((o) => !ids.has(o.id));
+    if (state.accountSource !== "live") {
+      state.orders = state.orders.filter((o) => !ids.has(o.id));
+    }
   }
   const sellHeld = state.orders.some((o) => isMineOrder(o) && o.side === "sell" && isHoldOrder(o));
   const buyHeld = state.orders.some((o) => isMineOrder(o) && o.side === "buy" && isHoldOrder(o));
@@ -3010,8 +3036,8 @@ function settleWorking(state: EngineState) {
     underBuyCap(state) &&
     !upLegOpen(state) &&
     !state.orders.some((o) => isMineOrder(o) && o.side === "buy" && sameRung(o.price, buyPx, state.factor));
-  if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true, rungOnly: true, allowStackedHold: true });
-  if (needBuy) placeLimit(state, "buy", buyPx, "settle ±1", { rungOnly: true, allowStackedHold: true });
+  if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true, allowStackedHold: true });
+  if (needBuy) placeLimit(state, "buy", buyPx, "settle ±1", { allowStackedHold: true });
 }
 
 function runArmedCycle(state: EngineState) {
@@ -3090,6 +3116,7 @@ export function step(state: EngineState, input: StepInput): EngineState {
   }
 
   if (input.live) ingestLive(state, input.live);
+  else bookThisPoll.delete(state);
 
   lockFixedSpacing(state);
   updateImpulse(state, input);

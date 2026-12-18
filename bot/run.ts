@@ -154,8 +154,8 @@ function pruneOwned(owned: Owned, now = nowMs()): Owned {
   const cut = now - OWNED_TTL_MS;
   return {
     v: 2,
-    ids: owned.ids.filter((x) => x.at > cut),
-    clients: owned.clients.filter((x) => x.at > cut).slice(-200),
+    ids: owned.ids,
+    clients: owned.clients,
     skip: (owned.skip ?? []).filter((x) => x.at > cut).slice(-500),
   };
 }
@@ -217,7 +217,12 @@ function saveOwned() {
 }
 
 function isLoggedOrder(book: Book, id: string): boolean {
-  return book.engine.orderLog.some((r) => r.symbol === book.market.symbol && r.exchangeId === id);
+  if (book.engine.orderLog.some((r) => r.symbol === book.market.symbol && (r.exchangeId === id || r.id === id))) return true;
+  for (const cells of orderRows.values()) {
+    if (cells[1] !== book.market.symbol) continue;
+    if (cells[0] === id || cells[17] === id) return true;
+  }
+  return false;
 }
 
 function isMine(owned: Owned, order: { id: string }): boolean {

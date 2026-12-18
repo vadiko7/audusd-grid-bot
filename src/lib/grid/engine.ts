@@ -1751,13 +1751,12 @@ function isPlusPackOrder(state: EngineState, order: GridOrder): boolean {
   return false;
 }
 
-/** A buy lot or a resting buy sits under the sell three levels above this pack buy. */
+/** A filled buy already sits under the sell three levels above this pack buy. */
 function coversThreeUp(state: EngineState, buyPrice: number): boolean {
   let px = buyPrice;
   const dec = state.config.market.priceDecimals;
   for (let i = 0; i < 3; i++) px = upLevel(px, state.factor, dec);
-  if (buyUnder(state, px)) return true;
-  return state.orders.some((o) => isMineOrder(o) && o.side === "buy" && o.price < px - 1e-12);
+  return buyUnder(state, px);
 }
 
 /** True when a reduce sell can be placed above the average, or above a cheaper buy. */
@@ -1861,21 +1860,24 @@ function syncPlusPack(state: EngineState): void {
     return;
   }
   const ticket = state.config.orderNotional;
-  const bunchLive =
-    state.orders.some((o) => isMineOrder(o) && isHoldOrder(o)) || state.openHolds.some((t) => !t.parked);
-  if (underBuyCap(state, ticket)) {
-    const openPack = state.plusPack;
-    const sellsLeft =
-      openPack != null && openPack.bought && openPack.sold < Math.floor(openPack.filled + 1e-9);
-    if (sellsLeft) {
-      placePlusSells(state);
-      return;
-    }
-    if (openPack) {
-      releasePlusPack(state, bunchLive ? "plus-pack off — bunch is the buy" : "plus-pack off — sleeve has room, ±1 and bunch buy");
-    }
+  const packNow = state.plusPack;
+  if (
+    packNow &&
+    !packNow.bought &&
+    state.lastFillSide === "buy" &&
+    state.lastFillPrice != null &&
+    sameRung(state.lastFillPrice, packNow.buyPrice, state.factor)
+  ) {
+    packNow.bought = true;
+    if (packNow.filled < 0.5) packNow.filled = packNow.tickets;
+  }
+  const covered = coversThreeUp(state, roundPrice(state.mark, state.config.market.priceDecimals));
+  // A filled buy already under the +3 sell means the pack is not missing. Its own fill still has to be sold.
+  if (state.plusPack && covered && !state.plusPack.bought) {
+    releasePlusPack(state, "plus-pack off — a buy already covers three up");
     return;
   }
+  if (!state.plusPack && covered) return;
   const pack = state.plusPack;
   if (pack && state.mark < pack.buyPrice && stepsAway(pack.buyPrice, state.mark, state.factor) + 1e-9 >= 1 && underBuyCap(state, ticket)) {
     releasePlusPack(state, "plus-pack off — back under the buy");
@@ -2066,9 +2068,8 @@ export function maintainPair(state: EngineState, why: string) {
     const packOpen = state.plusPack != null && state.plusPack.bought && state.plusPack.sold >= 1 && state.plusPack.sold < state.plusPack.tickets;
     if (state.plusPack && !packOpen) {
       const ticketLive = state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o));
-      if (ticketLive) return;
       const bunchLive = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o));
-      if (!bunchLive) releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
+      if (!ticketLive && !bunchLive) releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
     }
     if (state.impulse === "buy") return;
     const buyPx = liveBuyTarget(state, levels.buy);

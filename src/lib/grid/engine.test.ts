@@ -2260,7 +2260,7 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 140 });
     assert.ok(buyUsedUsd(s) < buyCapUsd(s));
-    assert.equal(s.plusPack?.tickets, 3);
+    assert.equal(s.plusPack, null, "sleeve has room, so the buy is a ±1 not the pack");
     assert.ok(s.orders.some((o) => o.side === "buy"));
     assert.ok(!s.orders.some((o) => o.side === "sell"));
   });
@@ -2366,8 +2366,8 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 138.5 });
     assert.equal(s.impulse, "sell");
-    assert.equal(s.plusPack, null);
-    assert.ok(!s.orders.some((o) => o.side === "buy"), "no new 3-ticket buy while the impulse is on");
+    assert.equal(s.plusPack?.tickets, 3, "sleeve full and no buy under the +3 sell, so the pack buys on the way down");
+    assert.ok(s.orders.some((o) => o.side === "buy"), "the pack is the missing buy");
   });
 
   it("a long already in plus keeps the small sell and does not buy 3 at the market", () => {
@@ -2436,8 +2436,8 @@ describe("portfolio sleeves", () => {
     step(s, { now: 5_000, mark: 120 });
     assert.ok(buyUsedUsd(s) < buyCapUsd(s));
     assert.ok(!s.orders.some((o) => o.side === "sell"), "no buy under this sell");
-    assert.equal(s.plusPack?.tickets, 3, "no buy under, so the 3 tickets are attempted");
-    assert.ok(s.orders.some((o) => o.side === "buy"));
+    assert.equal(s.plusPack, null, "room in the sleeve, so no pack");
+    assert.ok(s.orders.some((o) => o.side === "buy" && !o.holdUntilFill), "the ±1 buy is placed instead");
   });
 
   it("no 3-ticket buy while the up leg is still at the high", () => {
@@ -2513,8 +2513,8 @@ describe("portfolio sleeves", () => {
     s.position = { size: 2, entry: 400 };
     setArmed(s, true);
     step(s, { now: 5_000, mark: 368.66 });
-    assert.equal(s.plusPack?.tickets, 3, "no real buy under, so 3 tickets");
-    assert.ok(s.orders.some((o) => o.side === "buy"), "the ticket buy is placed");
+    assert.equal(s.plusPack, null, "sleeve has room, so this is a ±1 buy");
+    assert.ok(s.orders.some((o) => o.side === "buy"), "the next buy is placed");
     assert.ok(!s.orders.some((o) => o.side === "sell"), "no sell above a fill that has no buy under it");
   });
 
@@ -3082,14 +3082,13 @@ describe("proximity leftovers", () => {
     assert.equal(sells.length, 2, `new sell plus unreached 132.18: ${sells.map((o) => o.price).join(",")}`);
     assert.ok(sells.some((o) => Math.abs(o.price - 129.53) < 0.05), "switch sell at the mark");
     assert.ok(sells.some((o) => Math.abs(o.price - 132.18) < 0.02), "132.18 was above the high, so it comes back");
-    assert.equal(buys.length, 0, `bids were traded on the way up: ${buys.map((o) => o.price).join(",")}`);
+    assert.equal(buys.filter((o) => !o.holdUntilFill).length, 1, "sleeve has room, so the ±1 buy stays on the way down");
     assert.ok(s.orders.some((o) => o.id === "manual"));
     assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
-    const resting = s.orders.filter((o) => o.side === "sell" && o.mine !== false);
+    const resting = s.orders.filter((o) => o.mine !== false);
     step(s, { now: 22_000, mark: 129.53, live: live(129.53, resting) });
     assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "sell").length, 2);
-    assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "buy").length, 0);
-    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy"));
+    assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "buy" && !o.holdUntilFill).length, 1);
   });
 
   it("TSLA drops a stale bid line that is not the ±1 around last fill", () => {

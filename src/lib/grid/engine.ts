@@ -1001,7 +1001,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
 
   if (state.impulse !== "none" && !opts.allowImpulse) {
     if (acc) {
-      if (side === "buy") {
+      if (side === "buy" && !(state.impulse === "sell" && underBuyCap(state))) {
         return {
           reason: `impulse ${state.impulse} — no new buys (Δ ${state.impulseDeltaPct.toFixed(3)}%)`,
           extra: { delta: state.impulseDeltaPct, impulse: state.impulse },
@@ -1751,6 +1751,15 @@ function isPlusPackOrder(state: EngineState, order: GridOrder): boolean {
   return false;
 }
 
+/** A buy lot or a resting buy sits under the sell three levels above this pack buy. */
+function coversThreeUp(state: EngineState, buyPrice: number): boolean {
+  let px = buyPrice;
+  const dec = state.config.market.priceDecimals;
+  for (let i = 0; i < 3; i++) px = upLevel(px, state.factor, dec);
+  if (buyUnder(state, px)) return true;
+  return state.orders.some((o) => isMineOrder(o) && o.side === "buy" && o.price < px - 1e-12);
+}
+
 /** True when a reduce sell can be placed above the average, or above a cheaper buy. */
 function canSellInPlus(state: EngineState): boolean {
   if (isFlat(state) || state.position.size <= 0) return false;
@@ -1852,10 +1861,9 @@ function syncPlusPack(state: EngineState): void {
     return;
   }
   const ticket = state.config.orderNotional;
-  const stuck = !canSellInPlus(state);
   const bunchLive =
     state.orders.some((o) => isMineOrder(o) && isHoldOrder(o)) || state.openHolds.some((t) => !t.parked);
-  if (bunchLive && underBuyCap(state, ticket)) {
+  if (underBuyCap(state, ticket)) {
     const openPack = state.plusPack;
     const sellsLeft =
       openPack != null && openPack.bought && openPack.sold < Math.floor(openPack.filled + 1e-9);
@@ -1863,11 +1871,9 @@ function syncPlusPack(state: EngineState): void {
       placePlusSells(state);
       return;
     }
-    if (openPack) releasePlusPack(state, "plus-pack off — bunch is on the book");
-    return;
-  }
-  if (underBuyCap(state, ticket) && !stuck) {
-    if (state.plusPack) releasePlusPack(state, "plus-pack off — sleeve has room for a normal ticket");
+    if (openPack) {
+      releasePlusPack(state, bunchLive ? "plus-pack off — bunch is the buy" : "plus-pack off — sleeve has room, ±1 and bunch buy");
+    }
     return;
   }
   const pack = state.plusPack;
@@ -1951,12 +1957,12 @@ function syncPlusPack(state: EngineState): void {
     if (pack.bought) placePlusSells(state);
     return;
   }
-  if (canSellInPlus(state)) return;
-  if (state.impulse !== "none" || upLegOpen(state)) return;
+  if (state.impulse === "buy" || upLegOpen(state)) return;
   const n = plusTickets(state);
   if (n < 1) return;
   const m = state.config.market;
   const buyPrice = roundPrice(state.mark, m.priceDecimals);
+  if (coversThreeUp(state, buyPrice)) return;
   if (state.lastFillSide === "sell" && (state.lastFillPrice ?? 0) > 0 && buyPrice > state.lastFillPrice!) return;
   if (state.orders.some((o) => isMineOrder(o) && o.side === "buy" && stepsAway(o.price, buyPrice, state.factor) < 1 - 1e-9)) return;
   const sellPrices: number[] = [];
@@ -2064,7 +2070,7 @@ export function maintainPair(state: EngineState, why: string) {
       const bunchLive = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o));
       if (!bunchLive) releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
     }
-    if (state.impulse !== "none") return;
+    if (state.impulse === "buy") return;
     const buyPx = liveBuyTarget(state, levels.buy);
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
     const needBuy = underBuyCap(state) && !upLegOpen(state) && !hasNear(state, buyPx, "buy");
@@ -2119,7 +2125,7 @@ function postFillMissed(state: EngineState, fill: Fill) {
     }
   }
   if (isAccumulate(state)) {
-    if (state.impulse !== "none") return;
+    if (state.impulse === "buy") return;
     if (!isFlat(state) && !hasNear(state, up, "sell")) {
       placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, allowStackedHold: true });
     }
@@ -2757,14 +2763,17 @@ function mergeNearBunch(
 }
 
 function dropOtherBotOrders(state: EngineState, why: string, keep?: GridOrder) {
+  // A bunch only replaces other bunches. ±1 and the pack are a different group.
   for (const order of [...state.orders]) {
-    if (!isMineOrder(order)) continue;
+    if (!isMineOrder(order) || !isHoldOrder(order)) continue;
     if (keep && order.id === keep.id) continue;
     dropOrder(state, order, why);
     state.orders = state.orders.filter((o) => o.id !== order.id);
   }
   state.openHolds = state.openHolds.filter(
-    (t) => keep != null && t.side === keep.side && sameRung(t.price, keep.price, state.factor),
+    (t) =>
+      (keep != null && t.side === keep.side && sameRung(t.price, keep.price, state.factor)) ||
+      state.orders.some((o) => isHoldOrder(o) && o.side === t.side && sameRung(o.price, t.price, state.factor)),
   );
   for (const ticket of state.openHolds) ticket.parked = false;
 }
@@ -2851,6 +2860,11 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     giveBack();
     noteCoolAnchor(state);
     pushLog(state, "impulse", `${tag} sell skipped — no shorts`);
+    return;
+  }
+  if (acc && side === "buy" && !underBuyCap(state, state.config.orderNotional)) {
+    noteCoolAnchor(state);
+    pushLog(state, "impulse", `${tag} buy bunch skipped — sleeve full, pack is the missing buy`);
     return;
   }
   const usd = acc && side === "sell" ? sellTicketUsd(state, fresh) : state.config.orderNotional;
@@ -2976,9 +2990,31 @@ function parkLiveHolds(state: EngineState) {
   for (const ticket of state.openHolds) ticket.parked = true;
 }
 
-/** A hot impulse cancels the non-hold ladder. Holds wait for cool, switch, or a pending expiry. */
+/** Up leg pulls the ladder. A down leg keeps the live ±1 when the sleeve still has room. */
 function clearKnife(state: EngineState) {
   if (state.impulse === "none") return;
+  if (state.impulse === "sell") {
+    const levels = fillAnchor(state) ? validLevels(state) : null;
+    for (const order of [...state.orders]) {
+      if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
+      if (order.side === "buy" && !underBuyCap(state)) {
+        suppressPendingPlace(state, order);
+        dropOrder(state, order, "impulse — sleeve full");
+        state.orders = state.orders.filter((o) => o.id !== order.id);
+        continue;
+      }
+      if (levels) {
+        const live =
+          (order.side === "buy" && sameRung(order.price, liveBuyTarget(state, levels.buy), state.factor)) ||
+          (order.side === "sell" && sameRung(order.price, liveSellTarget(state, levels.sell), state.factor));
+        if (live) continue;
+      }
+      suppressPendingPlace(state, order);
+      dropOrder(state, order, "impulse — off the knife");
+      state.orders = state.orders.filter((o) => o.id !== order.id);
+    }
+    return;
+  }
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || isHoldOrder(order)) continue;
     const packSellOnKnife = state.impulse === "buy" && order.side === "sell" && isPlusPackOrder(state, order);

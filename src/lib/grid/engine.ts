@@ -885,15 +885,19 @@ function oldHalfOnBook(state: EngineState, target: number, side: Side): boolean 
   );
 }
 
-function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungOnly?: boolean }): boolean {
+function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungOnly?: boolean; bunch?: boolean }): boolean {
   const prox = isAccumulate(state) ? accumulateProxPct(state) : 0;
+  const bunch = Boolean(opts?.bunch);
   return state.orders.some((o) => {
     if (side && o.side !== side) return false;
     if (sameRung(o.price, target, state.factor)) return true;
-    if (isHoldOrder(o)) return !opts?.rungOnly && stepsAway(o.price, target, state.factor) < 1 - 1e-9;
-    if (!isMineOrder(o)) return false;
-    if (stepsAway(o.price, target, state.factor) < 1 - 1e-9) return true;
+    // Distance is per group. A bunch does not block a ±1, and a ±1 does not block a bunch.
+    if (isHoldOrder(o) !== bunch) return false;
+    if (!bunch && !isMineOrder(o)) return false;
+    if (sameRung(o.price, target, state.factor)) return true;
     if (opts?.rungOnly) return false;
+    if (stepsAway(o.price, target, state.factor) < 1 - 1e-9) return true;
+    if (bunch) return false;
     return isAccumulate(state) && inProximity(o.price, target, prox);
   });
 }
@@ -988,7 +992,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     };
   }
 
-  if (hasNear(state, target, side, opts.rungOnly || opts.holdUntilFill ? { rungOnly: true } : undefined)) {
+  if (hasNear(state, target, side, { rungOnly: Boolean(opts.rungOnly || opts.holdUntilFill), bunch: Boolean(opts.holdUntilFill) })) {
     return { reason: `proximity to existing @ ${target.toFixed(5)}`, extra: { target } };
   }
   if (!opts.holdUntilFill && oldHalfOnBook(state, target, side)) {
@@ -1463,12 +1467,8 @@ function keepOnePerSide(state: EngineState) {
   const drop: GridOrder[] = [];
   for (const side of ["buy", "sell"] as const) {
     const mine = state.orders.filter((o) => isMineOrder(o) && o.side === side);
-    const holds = mine.filter((o) => isHoldOrder(o));
     const rest = mine.filter((o) => !isHoldOrder(o) && !isPlusPackOrder(state, o));
-    if (holds.length > 0) {
-      drop.push(...rest);
-      continue;
-    }
+    // A bunch does not count as the ±1, and a ±1 does not cancel a bunch.
     if (rest.length <= 1) continue;
     const target = levels ? (side === "buy" ? levels.buy : levels.sell) : 0;
     const ranked = rest.slice().sort((a, b) => {
@@ -1928,7 +1928,7 @@ function syncPlusPack(state: EngineState): void {
         return;
       }
     }
-    if (!pack.bought && plusTickets(state) >= 1 && state.impulse === "none") {
+    if (!pack.bought && plusTickets(state) >= 1 && state.impulse === "none" && !upLegOpen(state)) {
       const restingBuy = state.orders.some((o) => o.side === "buy" && sameRung(o.price, pack.buyPrice, state.factor));
       const nearBuy = state.orders.some(
         (o) => isMineOrder(o) && o.side === "buy" && stepsAway(o.price, pack.buyPrice, state.factor) < 1 - 1e-9,
@@ -1952,7 +1952,7 @@ function syncPlusPack(state: EngineState): void {
     return;
   }
   if (canSellInPlus(state)) return;
-  if (state.impulse !== "none") return;
+  if (state.impulse !== "none" || upLegOpen(state)) return;
   const n = plusTickets(state);
   if (n < 1) return;
   const m = state.config.market;
@@ -2060,16 +2060,14 @@ export function maintainPair(state: EngineState, why: string) {
     const packOpen = state.plusPack != null && state.plusPack.bought && state.plusPack.sold >= 1 && state.plusPack.sold < state.plusPack.tickets;
     if (state.plusPack && !packOpen) {
       const ticketLive = state.orders.some((o) => isMineOrder(o) && isPlusPackOrder(state, o));
+      if (ticketLive) return;
       const bunchLive = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o));
-      if (ticketLive || bunchLive) return;
-      releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
+      if (!bunchLive) releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
     }
     if (state.impulse !== "none") return;
     const buyPx = liveBuyTarget(state, levels.buy);
-    const sellHeld = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe && o.side === "sell");
-    const buyHeld = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe && o.side === "buy");
-    const needSell = !sellHeld && !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
-    const needBuy = !buyHeld && underBuyCap(state) && !upLegOpen(state) && !hasNear(state, buyPx, "buy");
+    const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
+    const needBuy = underBuyCap(state) && !upLegOpen(state) && !hasNear(state, buyPx, "buy");
     if (why.startsWith("arm") || needSell || needBuy) {
       pushLog(
         state,
@@ -2983,8 +2981,10 @@ function clearKnife(state: EngineState) {
   if (state.impulse === "none") return;
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || isHoldOrder(order)) continue;
-    const packIntoKnife = state.impulse === "buy" && order.side === "sell" && isPlusPackOrder(state, order);
-    if (isPlusPackOrder(state, order) && !packIntoKnife) continue;
+    const packSellOnKnife = state.impulse === "buy" && order.side === "sell" && isPlusPackOrder(state, order);
+    const packBuyOnLegUp =
+      state.impulse === "buy" && order.side === "buy" && isPlusPackOrder(state, order) && !state.plusPack?.bought;
+    if (isPlusPackOrder(state, order) && !packSellOnKnife && !packBuyOnLegUp) continue;
     suppressPendingPlace(state, order);
     dropOrder(state, order, "impulse — off the knife");
     state.orders = state.orders.filter((o) => o.id !== order.id);
@@ -3054,18 +3054,14 @@ function settleWorking(state: EngineState) {
       state.orders = state.orders.filter((o) => !ids.has(o.id));
     }
   }
-  const sellHeld = state.orders.some((o) => isMineOrder(o) && o.side === "sell" && isHoldOrder(o));
-  const buyHeld = state.orders.some((o) => isMineOrder(o) && o.side === "buy" && isHoldOrder(o));
   const needSell =
-    !sellHeld &&
     !isFlat(state) &&
     state.position.size > 0 &&
-    !state.orders.some((o) => isMineOrder(o) && o.side === "sell" && sameRung(o.price, sellPx, state.factor));
+    !state.orders.some((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === "sell" && sameRung(o.price, sellPx, state.factor));
   const needBuy =
-    !buyHeld &&
     underBuyCap(state) &&
     !upLegOpen(state) &&
-    !state.orders.some((o) => isMineOrder(o) && o.side === "buy" && sameRung(o.price, buyPx, state.factor));
+    !state.orders.some((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === "buy" && sameRung(o.price, buyPx, state.factor));
   if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true, allowStackedHold: true });
   if (needBuy) placeLimit(state, "buy", buyPx, "settle ±1", { allowStackedHold: true });
 }

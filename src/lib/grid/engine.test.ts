@@ -1467,8 +1467,8 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs((s.lastFillPrice ?? 0) - mid) < 0.05);
     const buy = downLevel(s.lastFillPrice ?? mid, SPCX.defaultFactor, SPCX.priceDecimals);
     assert.ok(
-      !s.orders.some((o) => o.side === "buy" && !o.holdUntilFill && Math.abs(o.price - buy) < 0.05),
-      "cool buy already covers this side — no second buy under it",
+      s.orders.some((o) => o.side === "buy" && !o.holdUntilFill && Math.abs(o.price - buy) < 0.05),
+      "±1 buy is its own group, one level under the cool bunch",
     );
     assert.ok(!s.actions.some((a) => a.type === "place" && a.why.includes("catch-exit")));
   });
@@ -2440,6 +2440,20 @@ describe("portfolio sleeves", () => {
     assert.ok(s.orders.some((o) => o.side === "buy"));
   });
 
+  it("no 3-ticket buy while the up leg is still at the high", () => {
+    const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
+    s.lastFillPrice = 390;
+    s.lastFillAt = 1;
+    s.lastFillSide = "buy";
+    s.position = { size: 2, entry: 360 };
+    s.campaignSide = "buy";
+    s.campaignExtreme = 392;
+    setArmed(s, true);
+    step(s, { now: 5_000, mark: 392 });
+    assert.equal(s.plusPack, null, "do not buy 3 at the top of the leg");
+    assert.ok(!s.orders.some((o) => o.side === "buy" && (o.notional ?? 0) > 40));
+  });
+
   it("TSLA steps the sell up when the old +1 already filled", () => {
     const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
     s.lastFillPrice = 360.23;
@@ -2575,7 +2589,7 @@ describe("portfolio sleeves", () => {
     assert.ok(!s.orders.some((o) => o.id === "pair-sell"), "the unfilled ±1 is canceled");
     assert.ok(s.orders.some((o) => o.id === "bunch"), "a bunch is not the leftover");
     assert.ok(s.orders.some((o) => o.side === "sell" && !o.holdUntilFill), "a new sell is placed");
-    assert.ok(!s.orders.some((o) => o.side === "buy" && !o.holdUntilFill), "the buy bunch covers that side");
+    assert.ok(s.orders.some((o) => o.side === "buy" && !o.holdUntilFill), "±1 buy ignores the bunch");
   });
 
   it("ANT closes the other half after a full fill, even if the position lags one poll", () => {
@@ -2811,7 +2825,8 @@ describe("proximity leftovers", () => {
     });
     assert.ok(s.orders.some((o) => o.id === "bid-hold"), "a resting bunch stays until it fills");
     assert.ok(!s.actions.some((a) => a.type === "cancel" && a.orderId === "bid-hold"));
-    assert.ok(!s.orders.some((o) => o.id === "bid-lvl" || o.id === "bid-far"), "non-hold ladder beside a bunch is cancelled");
+    assert.ok(s.orders.some((o) => o.id === "bid-lvl"), "the ±1 stays; a bunch is a different group");
+    assert.ok(!s.orders.some((o) => o.id === "bid-far"), "a far ladder rung is still not the ±1");
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "bid-far"));
     assert.ok(s.orders.some((o) => o.id === "manual"));
     assert.ok(s.orders.some((o) => o.id === "ask-lvl"));
@@ -2968,12 +2983,13 @@ describe("proximity leftovers", () => {
     assert.ok(s.logs.some((l) => l.message.includes("stall inside one level (30m book")));
     assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
     const sells = s.orders.filter((o) => o.mine !== false && o.side === "sell");
-    assert.equal(sells.length, 1, `sells ${sells.map((o) => o.price).join(",")}`);
-    assert.ok(Math.abs(sells[0]!.price - dip) < 0.05, "one sell one tick off the cool mark");
+    assert.equal(sells.length, 2, `bunch plus ±1, got ${sells.map((o) => `${o.price}${o.holdUntilFill ? " bunch" : ""}`).join(",")}`);
+    assert.ok(sells.some((o) => o.holdUntilFill && Math.abs(o.price - dip) < 0.05), "the bunch sits on the cool mark");
+    assert.ok(sells.some((o) => !o.holdUntilFill), "the ±1 sell is the other group");
     assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "buy").length, 0);
     step(s, { now: stallAt + 2_000, mark: dip, live: live(dip) });
-    assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "sell").length, 1);
-    assert.ok(!s.actions.some((a) => a.type === "place"), "the next print at the same mark does not add a second order");
+    assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "sell").length, 2);
+    assert.ok(!s.actions.some((a) => a.type === "place"), "the next print at the same mark does not add another order");
   });
 
   it("a small new extreme does not restart the stall clock", () => {

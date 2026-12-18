@@ -1225,7 +1225,7 @@ td,th{text-align:left;padding:2px 4px;border-bottom:1px solid #2e323a;white-spac
 a{color:#9db7d5}
 </style></head><body>
 <h1>grid desk <span id="acct" class="muted"></span></h1>
-<p class="muted"><a href="/orders.csv">orders.csv</a> — full book, one row per order. <a href="/orders.jsonl">orders.jsonl</a> — every event since the log started</p>
+<p class="muted"><a href="/orders.csv">orders.csv</a> — every order. <a href="/orders.jsonl">orders.jsonl</a> — every event. <a href="/blotter.jsonl">blotter.jsonl</a> — every blotter line. <a href="/fills.jsonl">fills.jsonl</a></p>
 <p id="err" class="bad"></p>
 <p id="tx" class="muted"></p>
 <div class="grid" id="books"></div>
@@ -1236,7 +1236,7 @@ function card(s){
   const d = Number(s.priceDecimals)|| (s.prefer==="long"?4:5);
   const q = Number(s.sizeDecimals)|| (s.prefer==="long"?2:1);
   const orders=(s.orders||[]).map(o=>"<li>"+o.side.toUpperCase()+" "+Number(o.price).toFixed(d)+" × "+Number(o.qty).toFixed(q)+"</li>").join("")||"<li>none</li>";
-  const logs=[...(s.logs||[])].slice(-24).reverse().map(l=>"<li><code>"+new Date(l.ts).toISOString().slice(11,19)+"</code> "+esc(l.level)+" "+esc(l.message)+"</li>").join("")||"<li>empty</li>";
+  const logs=[...(s.logs||[])].slice(-200).reverse().map(l=>"<li><code>"+new Date(l.ts).toISOString().slice(11,19)+"</code> "+esc(l.level)+" "+esc(l.message)+"</li>").join("")||"<li>empty</li>";
   const cap = s.strategy==="accumulate"
     ? " · w <code>"+(100*Number(s.posWeight||0)).toFixed(1)+"%</code>"
       +" · band <code>"+(100*Number(s.bandLow||0)).toFixed(0)+"–"+(100*Number(s.bandHigh||0)).toFixed(0)+"%</code>"
@@ -1268,7 +1268,7 @@ function card(s){
     +"<h3>Working</h3><ul>"+orders+"</ul>"
     +"<h3>Order log</h3><table>"
     +"<tr><th>time</th><th></th><th>px</th><th>impulse %</th><th></th><th>why</th></tr>"
-    +([... (s.orderLog||[])].filter(r=>r.status==="filled").slice(-12).concat([...(s.orderLog||[])].filter(r=>r.status!=="filled").slice(-12)).sort((a,b)=>a.placedAt-b.placedAt).reverse().map(r=>{
+    +([... (s.orderLog||[])].filter(r=>r.status==="filled").slice(-400).concat([...(s.orderLog||[])].filter(r=>r.status!=="filled").slice(-400)).sort((a,b)=>a.placedAt-b.placedAt).reverse().map(r=>{
         const st = r.status==="filled"?"ok":r.status==="canceled"?"warn":"";
         return "<tr><td><code>"+new Date(r.placedAt).toISOString().slice(11,19)+"</code></td>"
           +"<td>"+esc(r.side)+"</td><td>"+Number(r.price).toFixed(d)+"</td>"
@@ -1346,13 +1346,45 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, symbol: b.market.symbol, orderNotional: b.engine.config.orderNotional }));
     return;
   }
+  if (url.pathname === "/blotter.jsonl" && (req.method === "GET" || req.method === "HEAD")) {
+    if (!existsSync(BLOT_PATH)) {
+      res.writeHead(404);
+      res.end("no blotter yet");
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "content-disposition": "attachment; filename=blotter.jsonl",
+      "cache-control": "no-store",
+    });
+    res.end(readFileSync(BLOT_PATH));
+    return;
+  }
+  if (url.pathname === "/fills.jsonl" && (req.method === "GET" || req.method === "HEAD")) {
+    if (!existsSync(FILL_JSONL_PATH)) {
+      res.writeHead(404);
+      res.end("no fills yet");
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "content-disposition": "attachment; filename=fills.jsonl",
+      "cache-control": "no-store",
+    });
+    res.end(readFileSync(FILL_JSONL_PATH));
+    return;
+  }
   if (url.pathname === "/orders.jsonl" && (req.method === "GET" || req.method === "HEAD")) {
     if (!existsSync(ORDER_JSONL_PATH)) {
       res.writeHead(404);
       res.end("no order history yet");
       return;
     }
-    res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
+    res.writeHead(200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "content-disposition": "attachment; filename=orders.jsonl",
+      "cache-control": "no-store",
+    });
     res.end(readFileSync(ORDER_JSONL_PATH));
     return;
   }
@@ -1363,7 +1395,11 @@ const server = http.createServer((req, res) => {
       res.end(ORDER_HEADER.join(",") + "\n");
       return;
     }
-    res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "cache-control": "no-store" });
+    res.writeHead(200, {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": "attachment; filename=orders.csv",
+      "cache-control": "no-store",
+    });
     res.end(readFileSync(ORDER_CSV_PATH));
     return;
   }

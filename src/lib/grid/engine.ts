@@ -290,27 +290,39 @@ function plusPnlSell(state: EngineState, price: number): boolean {
   return price > entry;
 }
 
-/** A sell needs a real buy fill still below it. With no fill history, the entry is the buy. */
+/** Every filled buy still open has to be below the sell. One buy above it means the sell is under a buy. */
 function buyUnder(state: EngineState, sellPrice: number): boolean {
   if (!(sellPrice > 0) || isFlat(state) || state.position.size <= 0) return false;
-  seedBuyLots(state);
-  if (state.buyLots.length) {
-    return state.buyLots.some((lot) => lot.qty > 1e-9 && lot.price < sellPrice - 1e-12);
+  const loggedBuys = state.orderLog.some((r) => r.status === "filled" && r.side === "buy" && r.qty > 0 && r.price > 0);
+  const lots = (loggedBuys ? openBuyLots(state) : state.buyLots).filter((lot) => lot.qty > 1e-9);
+  if (loggedBuys || state.buyLots.length) {
+    return lots.length > 0 && lots.every((lot) => lot.price < sellPrice - 1e-12);
   }
   if (plusPnlSell(state, sellPrice)) return true;
   return state.lastFillSide === "buy" && (state.lastFillPrice ?? 0) > 0 && state.lastFillPrice! < sellPrice - 1e-12;
 }
 
-const buyLotsReady = new WeakSet<EngineState>();
-
-function seedBuyLots(state: EngineState) {
-  if (buyLotsReady.has(state)) return;
-  buyLotsReady.add(state);
-  if (state.buyLots.length) return;
+function openBuyLots(state: EngineState): Array<{ price: number; qty: number }> {
   const rows = state.orderLog
     .filter((r) => r.status === "filled" && r.qty > 0 && r.price > 0)
     .sort((a, b) => (a.closedAt ?? a.placedAt) - (b.closedAt ?? b.placedAt));
-  for (const row of rows) applyBuyLot(state, row.side, row.price, row.qty);
+  if (rows.length) {
+    const lots: Array<{ price: number; qty: number }> = [];
+    for (const row of rows) {
+      if (row.side === "buy") {
+        lots.push({ price: row.price, qty: row.qty });
+        continue;
+      }
+      let left = row.qty;
+      for (let i = 0; i < lots.length && left > 1e-9; i++) {
+        const take = Math.min(lots[i]!.qty, left);
+        lots[i] = { price: lots[i]!.price, qty: lots[i]!.qty - take };
+        left -= take;
+      }
+    }
+    return lots.filter((lot) => lot.qty > 1e-9);
+  }
+  return state.buyLots.filter((lot) => lot.qty > 1e-9);
 }
 
 function applyBuyLot(state: EngineState, side: Side, price: number, qty: number) {

@@ -1003,7 +1003,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
   if (!opts.ignoreJustFilled && state.lastFillPrice && sameRung(target, state.lastFillPrice, state.factor)) {
     return { reason: `just-filled level ${target.toFixed(5)}` };
   }
-  if (side === "sell" && soldRungRecently(state, target)) {
+  if (side === "sell" && !opts.holdUntilFill && soldRungRecently(state, target)) {
     return { reason: `already sold ${target.toFixed(5)} — next +1 only` };
   }
 
@@ -2100,14 +2100,7 @@ function postFillMissed(state: EngineState, fill: Fill) {
     }
   }
   if (isAccumulate(state)) {
-    if (state.impulse === "buy") return;
-    if (state.impulse !== "none") {
-      pushLog(state, "impulse", `post-fill skip new buys until impulse cools (anchor ${fill.price.toFixed(m.priceDecimals)})`);
-      if (!isFlat(state) && !hasNear(state, up, "sell")) {
-        placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, allowStackedHold: true });
-      }
-      return;
-    }
+    if (state.impulse !== "none") return;
     if (!isFlat(state) && !hasNear(state, up, "sell")) {
       placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, allowStackedHold: true });
     }
@@ -2961,7 +2954,9 @@ function parkLiveHolds(state: EngineState) {
 function clearKnife(state: EngineState) {
   if (state.impulse === "none") return;
   for (const order of [...state.orders]) {
-    if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
+    if (!isMineOrder(order) || isHoldOrder(order)) continue;
+    const packSell = state.impulse === "buy" && order.side === "sell" && isPlusPackOrder(state, order);
+    if (isPlusPackOrder(state, order) && !packSell) continue;
     suppressPendingPlace(state, order);
     dropOrder(state, order, "impulse — off the knife");
     state.orders = state.orders.filter((o) => o.id !== order.id);

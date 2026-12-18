@@ -149,6 +149,33 @@ describe("impulse", () => {
     assert.equal(reversal.impulse, "none", "a large bounce still cools — it does not skip cool");
     assert.ok(reversal.retracePct >= 1.25);
   });
+
+  it("TSLA up impulse cancels the resting sells and the cool places one bunch", () => {
+    const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
+    const anchor = 375;
+    s.lastFillPrice = anchor;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.impulseAnchor = anchor;
+    s.position = { size: 0.4, entry: 360 };
+    s.buyLots = [{ price: 360, qty: 0.4 }];
+    let px = anchor;
+    s.orders = [1, 2, 3].map((i) => {
+      px = upLevel(px, TSLA.defaultFactor, TSLA.priceDecimals);
+      return { id: `s${i}`, side: "sell" as const, price: px, qty: 0.06, notional: 23, placedAt: 1, mine: true };
+    });
+    setArmed(s, true);
+    const high = roundPrice(anchor * 1.04, TSLA.priceDecimals);
+    step(s, { now: 2_000, mark: high });
+    assert.equal(s.impulse, "buy");
+    assert.equal(s.position.size, 0.4, "the three sells are pulled, not filled");
+    assert.ok(!s.orders.some((o) => o.side === "sell" && !o.holdUntilFill));
+    const back = roundPrice(high * (1 - 0.009), TSLA.priceDecimals);
+    step(s, { now: 4_000, mark: back });
+    assert.equal(s.impulse, "none");
+    const bunch = s.orders.find((o) => o.side === "sell" && o.holdUntilFill);
+    assert.ok(bunch, "the cool places one sell bunch");
+  });
 });
 
 describe("live account source of truth", () => {

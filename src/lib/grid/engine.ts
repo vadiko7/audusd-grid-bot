@@ -315,6 +315,7 @@ function openBuyLots(state: EngineState): Array<{ price: number; qty: number }> 
       }
       let left = row.qty;
       for (let i = 0; i < lots.length && left > 1e-9; i++) {
+        if (!(lots[i]!.price < row.price - 1e-12)) continue;
         const take = Math.min(lots[i]!.qty, left);
         lots[i] = { price: lots[i]!.price, qty: lots[i]!.qty - take };
         left -= take;
@@ -1043,7 +1044,15 @@ function impulseMovePct(state: EngineState): number {
   return Math.abs(state.impulseDeltaPct) || 0;
 }
 
-const ORDER_LOG_LIMIT = 5_000;
+const FILL_LOG_LIMIT = 50_000;
+const CANCEL_LOG_LIMIT = 4_000;
+
+function trimOrderLog(rows: OrderRecord[]): OrderRecord[] {
+  const open = rows.filter((r) => r.status === "open");
+  const filled = rows.filter((r) => r.status === "filled").slice(-FILL_LOG_LIMIT);
+  const canceled = rows.filter((r) => r.status === "canceled").slice(-CANCEL_LOG_LIMIT);
+  return [...filled, ...canceled, ...open];
+}
 
 function pushOrderEvent(state: EngineState, rec: OrderRecord, event: OrderEvent["event"]) {
   state.orderEvents = [...state.orderEvents, { ...rec, event }];
@@ -1105,9 +1114,7 @@ function rememberOrder(state: EngineState, order: GridOrder, why: string, reduce
     pnl: null,
   };
   order.journalId = rec.id;
-  const open = state.orderLog.filter((r) => r.status === "open");
-  const closed = state.orderLog.filter((r) => r.status !== "open");
-  state.orderLog = [...closed.slice(-(ORDER_LOG_LIMIT - open.length - 1)), ...open, rec];
+  state.orderLog = trimOrderLog([...state.orderLog, rec]);
   pushOrderEvent(state, rec, "place");
 }
 
@@ -1217,9 +1224,8 @@ export function restoreOrderLog(state: EngineState, records: OrderRecord[]): num
     (r) => r && r.symbol === symbol && r.id && (r.side === "buy" || r.side === "sell"),
   );
   const open = mine.filter((r) => r.status === "open");
-  const closed = mine.filter((r) => r.status !== "open").sort((a, b) => a.placedAt - b.placedAt);
-  const keepClosed = Math.max(0, ORDER_LOG_LIMIT - open.length);
-  state.orderLog = [...closed.slice(-keepClosed), ...open].map((r) => ({ ...r }));
+  const closed = mine.filter((r) => r.status !== "open");
+  state.orderLog = trimOrderLog([...closed, ...open]).map((r) => ({ ...r }));
   let seq = state.journalSeq;
   const prefix = `${symbol}-`;
   for (const rec of mine) {
@@ -3089,6 +3095,13 @@ export function step(state: EngineState, input: StepInput): EngineState {
   return state;
 }
 
+export function lowestOpenBuy(state: EngineState): number | null {
+  const loggedBuys = state.orderLog.some((r) => r.status === "filled" && r.side === "buy" && r.qty > 0 && r.price > 0);
+  const lots = (loggedBuys ? openBuyLots(state) : state.buyLots).filter((lot) => lot.qty > 1e-9);
+  if (!lots.length) return null;
+  return lots.reduce((low, lot) => Math.min(low, lot.price), Number.POSITIVE_INFINITY);
+}
+
 export function plusStatus(state: EngineState): string {
   if (state.plusPack) {
     const p = state.plusPack;
@@ -3164,6 +3177,7 @@ export function snapshotPublic(state: EngineState) {
     lastFillAt: state.lastFillAt,
     lastFillSide: state.lastFillSide,
     highestLvl: state.highestLvl,
+    lowBuy: lowestOpenBuy(state),
     holdOrderIds: state.holdIds,
     buyCap: isAccumulate(state) ? buyCapUsd(state) : remaining,
     buyUsed: isAccumulate(state) ? buyUsedUsd(state) : posN,
@@ -3179,7 +3193,11 @@ export function snapshotPublic(state: EngineState) {
     bias: bias(state),
     flat: isFlat(state),
     fillsThisCycle: state.fillsThisCycle,
-    orderLog: state.orderLog.slice(-40),
+    orderLog: [
+      ...state.orderLog.filter((r) => r.status === "filled").slice(-24),
+      ...state.orderLog.filter((r) => r.status === "canceled").slice(-24),
+      ...state.orderLog.filter((r) => r.status === "open"),
+    ],
     markHistory: state.markHistory,
     hourlyCandles: state.hourlyCandles,
     now: state.now,

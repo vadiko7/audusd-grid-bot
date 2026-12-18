@@ -1162,6 +1162,7 @@ function card(s){
       +(s.underweight?" <span class='warn'>under</span>":"")
       +" · sleeve <code>$"+Number(s.sleeve||0).toFixed(0)+"</code>"
       +" · hi <code>"+(s.highestLvl==null?"n/a":Number(s.highestLvl).toFixed(d))+"</code>"
+      +" · low <code>"+(s.lowBuy==null?"n/a":Number(s.lowBuy).toFixed(d))+"</code>"
       +" · buy <code>$"+Number(s.buyUsed).toFixed(0)+"/"+Number(s.buyCap).toFixed(0)+"</code>"
       +" · total <code>$"+Number(s.totalUsed).toFixed(0)+"/"+Number(s.totalCap).toFixed(0)+"</code>"
     : "";
@@ -1186,7 +1187,7 @@ function card(s){
     +"<h3>Working</h3><ul>"+orders+"</ul>"
     +"<h3>Order log</h3><table>"
     +"<tr><th>time</th><th></th><th>px</th><th>impulse %</th><th></th><th>why</th></tr>"
-    +([... (s.orderLog||[])].reverse().slice(0,12).map(r=>{
+    +([... (s.orderLog||[])].filter(r=>r.status==="filled").slice(-12).concat([...(s.orderLog||[])].filter(r=>r.status!=="filled").slice(-12)).sort((a,b)=>a.placedAt-b.placedAt).reverse().map(r=>{
         const st = r.status==="filled"?"ok":r.status==="canceled"?"warn":"";
         return "<tr><td><code>"+new Date(r.placedAt).toISOString().slice(11,19)+"</code></td>"
           +"<td>"+esc(r.side)+"</td><td>"+Number(r.price).toFixed(d)+"</td>"

@@ -2217,7 +2217,12 @@ function updateImpulse(state: EngineState, input: StepInput) {
   ) {
     const extended =
       state.campaignSide === "sell" ? state.mark < state.campaignExtreme : state.mark > state.campaignExtreme;
-    if (extended && !state.campaignBunched) {
+    const fromStart = state.campaignOrigin > 0 ? ((state.mark - state.campaignOrigin) / state.campaignOrigin) * 100 : 0;
+    const reached =
+      state.campaignSide === "sell"
+        ? fromStart <= -state.config.market.impulseTriggerPct
+        : fromStart >= state.config.market.impulseTriggerPct;
+    if (extended && reached && !state.campaignBunched) {
       resolved = {
         impulse: state.campaignSide,
         deltaPct: ((state.mark - state.campaignOrigin) / state.campaignOrigin) * 100,
@@ -2276,7 +2281,7 @@ function updateImpulse(state: EngineState, input: StepInput) {
       pushLog(
         state,
         "impulse",
-        `${was} impulse switch → ${dir} — one bunch now (giveback ${resolved.retracePct.toFixed(3)}% ≥ trigger ${state.config.market.impulseTriggerPct}%)`,
+        `${was} impulse switch → ${dir} — one bunch now (giveback ${resolved.retracePct.toFixed(3)}%)`,
       );
     } else if (resolved.impulse === "none") {
       state.lastLegPct = Number(Math.max(state.lastLegPct, impulseMovePct(state)).toFixed(3));
@@ -2786,12 +2791,6 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     pushLog(state, "impulse", `${tag} skip ${side} — flat, prefer ${m.prefer}`);
     return;
   }
-  if (acc && side === "buy" && !underBuyCap(state)) {
-    giveBack();
-    noteCoolAnchor(state);
-    pushLog(state, "impulse", `${tag} buy skipped — buy cap`);
-    return;
-  }
   if (acc && side === "sell" && (isFlat(state) || state.position.size <= 0)) {
     giveBack();
     noteCoolAnchor(state);
@@ -2841,6 +2840,8 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
       allowImpulse: true,
       holdUntilFill: true,
       ignoreJustFilled: true,
+      allowUnderwater: true,
+      allowStackedHold: true,
     })
   ) {
     putBackUnreached(state, saved, end);
@@ -2881,7 +2882,7 @@ function impulseCoolCatch(state: EngineState): void {
   const extreme = state.impulseExtreme ?? state.campaignExtreme ?? state.mark;
   state.impulseOrigin = null;
   state.impulseExtreme = null;
-  if (releaseRelief(state, "impulse cool leftovers")) return;
+  if (releaseRelief(state, "impulse cool leftovers") && state.orders.some((o) => isHoldOrder(o))) return;
   if (!state.config.armed || !(state.mark > 0)) return;
   if (isAccumulate(state) && extreme > 0) ratchetHighest(state, extreme, "cool new high");
   const side: Side =
@@ -2893,7 +2894,7 @@ function impulseSwitchCatch(state: EngineState): void {
   const from = state.impulseCooledFrom;
   state.impulseCooledFrom = null;
   if (!state.config.armed || !(state.mark > 0)) return;
-  if (releaseRelief(state, "impulse switch leftovers")) return;
+  if (releaseRelief(state, "impulse switch leftovers") && state.orders.some((o) => isHoldOrder(o))) return;
   const side: Side = from === "sell" ? "buy" : "sell";
   placeImpulseBunch(state, side, "switch");
 }

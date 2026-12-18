@@ -3447,4 +3447,15 @@ describe("order book survives restart", () => {
     assert.equal(placed.id, "GEV-80000-8");
     assert.equal(s.orderLog.find((r) => r.id === "GEV-1000-7")?.status, "filled");
   });
+
+  it("keeps every saved order after a restart", () => {
+    const s = createInitialState({ market: GEV });
+    const rows = Array.from({ length: 4500 }, (_, i) =>
+      journalRow({ id: `GEV-1-${i}`, exchangeId: `ex-${i}`, side: "buy", price: 100 + i * 0.01, qty: 0.04, status: "canceled" }),
+    );
+    const n = restoreOrderLog(s, rows);
+    assert.equal(n, 4500);
+    assert.equal(s.orderLog.filter((r) => r.exchangeId === "ex-0").length, 1);
+    assert.equal(s.orderLog.filter((r) => r.exchangeId === "ex-4499").length, 1);
+  });
 });

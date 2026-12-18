@@ -1076,14 +1076,8 @@ function impulseMovePct(state: EngineState): number {
   return Math.abs(state.impulseDeltaPct) || 0;
 }
 
-const FILL_LOG_LIMIT = 50_000;
-const CANCEL_LOG_LIMIT = 4_000;
-
 function trimOrderLog(rows: OrderRecord[]): OrderRecord[] {
-  const open = rows.filter((r) => r.status === "open");
-  const filled = rows.filter((r) => r.status === "filled").slice(-FILL_LOG_LIMIT);
-  const canceled = rows.filter((r) => r.status === "canceled").slice(-CANCEL_LOG_LIMIT);
-  return [...filled, ...canceled, ...open];
+  return rows;
 }
 
 function pushOrderEvent(state: EngineState, rec: OrderRecord, event: OrderEvent["event"]) {
@@ -3227,8 +3221,8 @@ export function snapshotPublic(state: EngineState) {
     flat: isFlat(state),
     fillsThisCycle: state.fillsThisCycle,
     orderLog: [
-      ...state.orderLog.filter((r) => r.status === "filled").slice(-120),
-      ...state.orderLog.filter((r) => r.status === "canceled").slice(-40),
+      ...state.orderLog.filter((r) => r.status === "filled").slice(-400),
+      ...state.orderLog.filter((r) => r.status === "canceled").slice(-400),
       ...state.orderLog.filter((r) => r.status === "open"),
     ],
     markHistory: state.markHistory,

@@ -2260,7 +2260,7 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 140 });
     assert.ok(buyUsedUsd(s) < buyCapUsd(s));
-    assert.equal(s.plusPack?.tickets, 3, "no buy under the sell three up, so the pack buys");
+    assert.equal(s.plusPack?.tickets, 4, "no buy under the sell three up, so the pack buys");
     assert.ok(s.orders.some((o) => o.side === "buy"));
     assert.ok(!s.orders.some((o) => o.side === "sell"));
   });
@@ -2274,10 +2274,10 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 140 });
     assert.ok(buyUsedUsd(s) > buyCapUsd(s));
-    assert.equal(s.plusPack?.tickets, 3);
+    assert.equal(s.plusPack?.tickets, 4);
     const buy = s.orders.find((o) => o.side === "buy");
     assert.ok(buy, "the sleeve cap does not block the 3 tickets");
-    assert.ok(Math.abs(buy!.notional - 75) < 2, `3 × $25 at the market, got ${buy?.notional}`);
+    assert.ok(Math.abs(buy!.notional - 25) < 2, `1 × $25 at the market, got ${buy?.notional}`);
     assert.equal(s.orders.filter((o) => o.side === "buy").length, 1, "only the ticket buy, no extra bid");
     assert.ok(!s.orders.some((o) => o.side === "sell"), "no sell until the buy fills");
     s.orders.push({
@@ -2319,7 +2319,7 @@ describe("SPCX accumulate", () => {
     s.position = { size: 20, entry: 150 };
     setArmed(s, true);
     step(s, { now: 2_000, mark: 120 });
-    assert.equal(s.plusPack?.tickets, 3);
+    assert.equal(s.plusPack?.tickets, 4);
     assert.equal(s.orders.filter((o) => o.side === "buy").length, 1);
     const bunch = {
       id: "ant-bunch",
@@ -2366,7 +2366,7 @@ describe("SPCX accumulate", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 138.5 });
     assert.equal(s.impulse, "sell");
-    assert.equal(s.plusPack?.tickets, 3, "sleeve full and no buy under the +3 sell, so the pack buys on the way down");
+    assert.equal(s.plusPack?.tickets, 4, "sleeve full and no buy under the +3 sell, so the pack buys one level on the way down");
     assert.ok(s.orders.some((o) => o.side === "buy"), "the pack is the missing buy");
   });
 
@@ -2436,7 +2436,7 @@ describe("portfolio sleeves", () => {
     step(s, { now: 5_000, mark: 120 });
     assert.ok(buyUsedUsd(s) < buyCapUsd(s));
     assert.ok(!s.orders.some((o) => o.side === "sell"), "no buy under this sell");
-    assert.equal(s.plusPack?.tickets, 3, "no buy under the sell three up, so the pack buys");
+    assert.equal(s.plusPack?.tickets, 4, "no buy under the sell three up, so the pack buys");
     assert.ok(s.orders.some((o) => o.side === "buy"));
   });
 
@@ -2513,7 +2513,7 @@ describe("portfolio sleeves", () => {
     s.position = { size: 2, entry: 400 };
     setArmed(s, true);
     step(s, { now: 5_000, mark: 368.66 });
-    assert.equal(s.plusPack?.tickets, 3, "no buy under the sell three up, so the pack buys");
+    assert.equal(s.plusPack?.tickets, 4, "no buy under the sell three up, so the pack buys");
     assert.ok(s.orders.some((o) => o.side === "buy"), "the ticket buy is placed");
     assert.ok(!s.orders.some((o) => o.side === "sell"), "no sell above a fill that has no buy under it");
   });
@@ -2558,7 +2558,7 @@ describe("portfolio sleeves", () => {
     s.position = { size: 40, entry: 200 };
     setArmed(s, true);
     step(s, { now: 2_000, mark: 140 });
-    assert.equal(s.plusPack?.tickets, 3);
+    assert.equal(s.plusPack?.tickets, 4);
     s.plusPack!.bought = true;
     s.plusPack!.filled = 3;
     s.plusPack!.sold = 1;
@@ -2660,7 +2660,7 @@ describe("portfolio sleeves", () => {
       setArmed(s, true);
       step(s, { now: 2_000, mark });
       assert.equal(s.spacingPct, m.defaultSpacingPct, m.symbol);
-      assert.equal(s.plusPack?.tickets, 3, m.symbol);
+      assert.equal(s.plusPack?.tickets, 4, m.symbol);
       s.lastFillSide = "buy";
       s.lastFillPrice = s.plusPack!.buyPrice;
       s.lastFillAt = s.now;

@@ -196,7 +196,7 @@ export type EngineState = {
   stallHeldMs: number | null;
   /** One-ticket reduce-only sell placed because the buy cap blocked a dump buy. */
   relief: { qty: number; baselinePos: number; price: number } | null;
-  /** One-ticket buys, up to 4, each only after the previous one fills. Sells follow one at a time. */
+  /** One 3-ticket buy when a sell above has no buy under it. Not used to fill the sleeve. */
   plusPack: {
     buyPrice: number;
     tickets: number;

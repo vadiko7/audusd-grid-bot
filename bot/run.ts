@@ -1213,7 +1213,16 @@ function status() {
     accountIndex: creds.accountIndex,
     error: lastError,
     lastTx,
-    books: books.map((b) => snapshotPublic(b.engine)),
+    books: books.map((b) => {
+      const snap = snapshotPublic(b.engine);
+      const { markHistory: _marks, hourlyCandles: _candles, ...card } = snap;
+      return {
+        ...card,
+        orders: snap.orders.slice(0, 25),
+        logs: snap.logs.slice(-25),
+        orderLog: [...snap.orderLog].sort((a, c) => a.placedAt - c.placedAt).slice(-25),
+      };
+    }),
   };
 }
 
@@ -1246,8 +1255,8 @@ function dur(ms){const s=Math.max(0,Math.floor(Number(ms)/1000));return s>=60?Ma
 function card(s){
   const d = Number(s.priceDecimals)|| (s.prefer==="long"?4:5);
   const q = Number(s.sizeDecimals)|| (s.prefer==="long"?2:1);
-  const orders=(s.orders||[]).map(o=>"<li>"+o.side.toUpperCase()+" "+Number(o.price).toFixed(d)+" × "+Number(o.qty).toFixed(q)+"</li>").join("")||"<li>none</li>";
-  const logs=[...(s.logs||[])].slice(-200).reverse().map(l=>"<li><code>"+new Date(l.ts).toISOString().slice(11,19)+"</code> "+esc(l.level)+" "+esc(l.message)+"</li>").join("")||"<li>empty</li>";
+  const orders=(s.orders||[]).slice(0,25).map(o=>"<li>"+o.side.toUpperCase()+" "+Number(o.price).toFixed(d)+" × "+Number(o.qty).toFixed(q)+"</li>").join("")||"<li>none</li>";
+  const logs=[...(s.logs||[])].slice(-25).reverse().map(l=>"<li><code>"+new Date(l.ts).toISOString().slice(11,19)+"</code> "+esc(l.level)+" "+esc(l.message)+"</li>").join("")||"<li>empty</li>";
   const cap = s.strategy==="accumulate"
     ? " · w <code>"+(100*Number(s.posWeight||0)).toFixed(1)+"%</code>"
       +" · band <code>"+(100*Number(s.bandLow||0)).toFixed(0)+"–"+(100*Number(s.bandHigh||0)).toFixed(0)+"%</code>"
@@ -1276,17 +1285,17 @@ function card(s){
     +'<p><button data-cmd="/arm">Arm</button><button data-cmd="/disarm">Disarm</button><button data-cmd="/flatten">Flatten</button></p>'
     +'<p><label>$/lvl <input class="notional" type="number" min="10" max="10000" step="1" value="'+Number(s.orderNotional)+'"></label>'
     +'<button class="setNotional">Set</button></p>'
-    +"<h3>Working</h3><ul>"+orders+"</ul>"
-    +"<h3>Order log</h3><table>"
+    +"<h3>Working <span class='muted'>25</span></h3><ul>"+orders+"</ul>"
+    +"<h3>Orders <span class='muted'>last 25 — full file above</span></h3><table>"
     +"<tr><th>time</th><th></th><th>px</th><th>impulse %</th><th></th><th>why</th></tr>"
-    +([... (s.orderLog||[])].filter(r=>r.status==="filled").slice(-400).concat([...(s.orderLog||[])].filter(r=>r.status!=="filled").slice(-400)).sort((a,b)=>a.placedAt-b.placedAt).reverse().map(r=>{
+    +([... (s.orderLog||[])].slice(-25).reverse().map(r=>{
         const st = r.status==="filled"?"ok":r.status==="canceled"?"warn":"";
         return "<tr><td><code>"+new Date(r.placedAt).toISOString().slice(11,19)+"</code></td>"
           +"<td>"+esc(r.side)+"</td><td>"+Number(r.price).toFixed(d)+"</td>"
           +"<td>"+(Number(r.impulsePct)||0).toFixed(2)+(r.impulse&&r.impulse!=="none"?" "+esc(r.impulse):"")+"</td>"
           +"<td class='"+st+"'>"+esc(r.status)+"</td><td class='muted'>"+esc(r.why)+"</td></tr>";
       }).join("")||"<tr><td colspan='6' class='muted'>no orders yet</td></tr>")
-    +"</table><h3>Blotter</h3><ul>"+logs+"</ul></div>";
+    +"</table><h3>Logic <span class='muted'>last 25 — full blotter above</span></h3><ul>"+logs+"</ul></div>";
 }
 async function refresh(){
   const s = await fetch("/status",{cache:"no-store"}).then(r=>r.json());

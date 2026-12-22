@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync, openSync, readSync, writeSync, closeSync, unlinkSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import http from "node:http";
@@ -552,6 +552,7 @@ function makeBook(market: MarketProfile): Book {
 }
 
 const books = profiles.map(makeBook);
+compactBlotter();
 loadBlotter();
 const bySymbol = new Map(books.map((b) => [b.market.symbol, b]));
 
@@ -1111,6 +1112,59 @@ function splitCsv(line: string): string[] {
   }
   out.push(cur);
   return out;
+}
+
+function compactBlotter() {
+  if (!existsSync(BLOT_PATH)) return;
+  const tmp = `${BLOT_PATH}.tmp`;
+  const fd = openSync(BLOT_PATH, "r");
+  const out = openSync(tmp, "w");
+  const buf = Buffer.alloc(1024 * 1024);
+  let carry = "";
+  let lastKey = "";
+  let run = 0;
+  let changed = false;
+  const keep = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let key = trimmed;
+    try {
+      const row = JSON.parse(trimmed) as { symbol?: string; level?: string; message?: string };
+      if (row.symbol && row.message) key = `${row.symbol}|${row.level ?? ""}|${row.message}`;
+    } catch {
+      key = trimmed;
+    }
+    if (key === lastKey) {
+      run++;
+      if (run > 3) {
+        changed = true;
+        return;
+      }
+    } else {
+      lastKey = key;
+      run = 1;
+    }
+    writeSync(out, trimmed + "\n");
+  };
+  try {
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      carry += buf.toString("utf8", 0, n);
+      let nl = carry.indexOf("\n");
+      while (nl >= 0) {
+        keep(carry.slice(0, nl));
+        carry = carry.slice(nl + 1);
+        nl = carry.indexOf("\n");
+      }
+    }
+    if (carry) keep(carry);
+  } finally {
+    closeSync(fd);
+    closeSync(out);
+  }
+  if (changed) renameSync(tmp, BLOT_PATH);
+  else unlinkSync(tmp);
 }
 
 function loadBlotter() {

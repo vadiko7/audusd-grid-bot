@@ -129,7 +129,7 @@ export const NATGAS: MarketProfile = {
   adverseSteps: 8,
   baseCycleMs: 2_000,
   elevatedCycleMs: 300,
-  buyCapEquityMult: 3,
+  buyCapEquityMult: 4,
   harvestSellFrac: 0.25,
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
@@ -172,7 +172,7 @@ export const SPCX: MarketProfile = {
   adverseSteps: 8,
   baseCycleMs: 2_000,
   elevatedCycleMs: 250,
-  buyCapEquityMult: 3,
+  buyCapEquityMult: 4,
   harvestSellFrac: 0.25,
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
@@ -213,7 +213,7 @@ export const TSLA: MarketProfile = {
   adverseSteps: 8,
   baseCycleMs: 2_000,
   elevatedCycleMs: 250,
-  buyCapEquityMult: 3,
+  buyCapEquityMult: 4,
   harvestSellFrac: 0.25,
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
@@ -223,7 +223,7 @@ export const TSLA: MarketProfile = {
   bandHigh: 0.17,
 };
 
-/** ETH long accumulate — $25, 0.80% entry, 50x, cap 3× equity */
+/** ETH long accumulate — $25, 0.80% entry, 50x, cap 4× equity */
 export const ETH: MarketProfile = {
   symbol: "ETH",
   marketId: 0,
@@ -256,7 +256,7 @@ export const ETH: MarketProfile = {
   adverseSteps: 8,
   baseCycleMs: 2_000,
   elevatedCycleMs: 250,
-  buyCapEquityMult: 3,
+  buyCapEquityMult: 4,
   harvestSellFrac: 0.25,
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
@@ -266,7 +266,7 @@ export const ETH: MarketProfile = {
   bandHigh: 0.1,
 };
 
-/** GEV long accumulate — $25, 0.80% entry, 10x, cap 3× equity */
+/** GEV long accumulate — $25, 0.80% entry, 10x, cap 4× equity */
 export const GEV: MarketProfile = {
   symbol: "GEV",
   marketId: 218,
@@ -299,7 +299,7 @@ export const GEV: MarketProfile = {
   adverseSteps: 8,
   baseCycleMs: 2_000,
   elevatedCycleMs: 250,
-  buyCapEquityMult: 3,
+  buyCapEquityMult: 4,
   harvestSellFrac: 0.25,
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
@@ -309,7 +309,7 @@ export const GEV: MarketProfile = {
   bandHigh: 0.24,
 };
 
-/** XAU long accumulate — $25, 0.50% entry, 25x, cap 3× equity */
+/** XAU long accumulate — $25, 0.50% entry, 25x, cap 4× equity */
 export const XAU: MarketProfile = {
   symbol: "XAU",
   marketId: 92,
@@ -342,7 +342,7 @@ export const XAU: MarketProfile = {
   adverseSteps: 8,
   baseCycleMs: 2_000,
   elevatedCycleMs: 250,
-  buyCapEquityMult: 3,
+  buyCapEquityMult: 4,
   harvestSellFrac: 0.25,
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
@@ -352,7 +352,7 @@ export const XAU: MarketProfile = {
   bandHigh: 0.23,
 };
 
-/** BTC long accumulate — $25, 0.60% entry, 50x, cap 3× equity */
+/** BTC long accumulate — $25, 0.60% entry, 50x, cap 4× equity */
 export const BTC: MarketProfile = {
   symbol: "BTC",
   marketId: 1,
@@ -385,7 +385,7 @@ export const BTC: MarketProfile = {
   adverseSteps: 8,
   baseCycleMs: 2_000,
   elevatedCycleMs: 250,
-  buyCapEquityMult: 3,
+  buyCapEquityMult: 4,
   harvestSellFrac: 0.25,
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,
@@ -395,7 +395,7 @@ export const BTC: MarketProfile = {
   bandHigh: 0.15,
 };
 
-/** ANT long accumulate — $25, 0.75% entry, 10x, sleeve 5.5%, cap 3× sleeve */
+/** ANT long accumulate — $25, 0.75% entry, 10x, sleeve 5.5%, cap 4× sleeve */
 export const ANT: MarketProfile = {
   symbol: "ANT",
   marketId: 10902,
@@ -428,7 +428,7 @@ export const ANT: MarketProfile = {
   adverseSteps: 8,
   baseCycleMs: 2_000,
   elevatedCycleMs: 250,
-  buyCapEquityMult: 3,
+  buyCapEquityMult: 4,
   harvestSellFrac: 0.25,
   reloadSellFrac: 0.9,
   minQuoteNotional: 13,

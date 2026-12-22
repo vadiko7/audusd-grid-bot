@@ -46,7 +46,15 @@ function pushLog(
   message: string,
   extra?: Record<string, string | number | boolean>,
 ) {
-  state.logs = [...state.logs.slice(-(LOG_LIMIT - 1)), { ts: state.now, level, message, extra }];
+  const tail = state.logs;
+  let run = 0;
+  for (let i = tail.length - 1; i >= 0 && run < 3; i--) {
+    const line = tail[i]!;
+    if (line.level !== level || line.message !== message) break;
+    run++;
+  }
+  if (run >= 3) return;
+  state.logs = [...tail.slice(-(LOG_LIMIT - 1)), { ts: state.now, level, message, extra }];
 }
 
 export function createInitialState(config: Partial<EngineConfig> = {}): EngineState {
@@ -971,7 +979,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
       const room = totalCapUsd(state) - totalUsedUsd(state);
       if (room + 1e-9 < spend) {
         return {
-          reason: `total ×3 capital ${totalUsedUsd(state).toFixed(0)} ≥ ${totalCapUsd(state).toFixed(0)}`,
+          reason: `total ×${state.config.market.buyCapEquityMult ?? 4} capital ${totalUsedUsd(state).toFixed(0)} ≥ ${totalCapUsd(state).toFixed(0)}`,
           extra: { totalUsed: totalUsedUsd(state), totalCap: totalCapUsd(state) },
         };
       }
@@ -1879,10 +1887,6 @@ function syncPlusPack(state: EngineState): void {
   }
   if (!state.plusPack && covered) return;
   const pack = state.plusPack;
-  if (pack && state.mark < pack.buyPrice && stepsAway(pack.buyPrice, state.mark, state.factor) + 1e-9 >= 1 && underBuyCap(state, ticket)) {
-    releasePlusPack(state, "plus-pack off — back under the buy");
-    return;
-  }
   if (pack) {
     if (!pack.bought && pack.openedAt > 0 && state.now - pack.openedAt >= 30 * 60_000 && state.mark < pack.buyPrice) {
       for (const order of [...state.orders]) {
@@ -2025,7 +2029,6 @@ function sumInsideBunch(state: EngineState, side: Side, price: number, opts: Pla
     allowImpulse: true,
     allowExtra: true,
     ignoreJustFilled: true,
-    allowUnderwater: true,
   });
   const m = state.config.market;
   pushLog(
@@ -2652,7 +2655,6 @@ function maybePlaceCapRelief(state: EngineState) {
       allowExtra: true,
       allowImpulse: true,
       holdUntilFill: true,
-      allowUnderwater: true,
     })
   ) {
     return;
@@ -2834,7 +2836,6 @@ function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: numbe
       allowImpulse: true,
       holdUntilFill: true,
       ignoreJustFilled: true,
-      allowUnderwater: true,
       allowStackedHold: true,
     });
   }
@@ -2911,7 +2912,6 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
       allowImpulse: true,
       holdUntilFill: true,
       ignoreJustFilled: true,
-      allowUnderwater: true,
       allowStackedHold: true,
     })
   ) {

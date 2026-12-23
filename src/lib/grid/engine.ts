@@ -47,13 +47,20 @@ function pushLog(
   extra?: Record<string, string | number | boolean>,
 ) {
   const tail = state.logs;
-  let run = 0;
-  for (let i = tail.length - 1; i >= 0 && run < 3; i--) {
-    const line = tail[i]!;
-    if (line.level !== level || line.message !== message) break;
-    run++;
+  if (level === "gate" || level === "info") {
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const line = tail[i]!;
+      if (line.level === level && line.message === message) return;
+    }
+  } else {
+    let run = 0;
+    for (let i = tail.length - 1; i >= 0 && run < 3; i--) {
+      const line = tail[i]!;
+      if (line.level !== level || line.message !== message) break;
+      run++;
+    }
+    if (run >= 3) return;
   }
-  if (run >= 3) return;
   state.logs = [...tail.slice(-(LOG_LIMIT - 1)), { ts: state.now, level, message, extra }];
 }
 
@@ -298,13 +305,13 @@ function plusPnlSell(state: EngineState, price: number): boolean {
   return price > entry;
 }
 
-/** Every filled buy still open has to be below the sell. One buy above it means the sell is under a buy. */
+/** Sell above a real buy. One buy under this price is enough. None under it, no sell. */
 function buyUnder(state: EngineState, sellPrice: number): boolean {
   if (!(sellPrice > 0) || isFlat(state) || state.position.size <= 0) return false;
   const loggedBuys = state.orderLog.some((r) => r.status === "filled" && r.side === "buy" && r.qty > 0 && r.price > 0);
   const lots = (loggedBuys ? openBuyLots(state) : state.buyLots).filter((lot) => lot.qty > 1e-9);
   if (loggedBuys || state.buyLots.length) {
-    return lots.length > 0 && lots.every((lot) => lot.price < sellPrice - 1e-12);
+    return lots.some((lot) => lot.price < sellPrice - 1e-12);
   }
   if (plusPnlSell(state, sellPrice)) return true;
   return state.lastFillSide === "buy" && (state.lastFillPrice ?? 0) > 0 && state.lastFillPrice! < sellPrice - 1e-12;

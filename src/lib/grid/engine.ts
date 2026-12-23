@@ -1052,10 +1052,10 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
 
   if (!opts.holdUntilFill && !opts.atMark) {
     if (side === "sell" && target <= state.mark) {
-      return { reason: `marketable sell ${target.toFixed(5)} ≤ mark ${state.mark.toFixed(5)}` };
+      return { reason: `marketable sell ${target.toFixed(5)} at or under the mark` };
     }
     if (side === "buy" && target >= state.mark) {
-      return { reason: `marketable buy ${target.toFixed(5)} ≥ mark ${state.mark.toFixed(5)}` };
+      return { reason: `marketable buy ${target.toFixed(5)} at or over the mark` };
     }
   }
 
@@ -1869,8 +1869,16 @@ function placePlusSells(state: EngineState) {
   if (state.impulse === "buy") return;
   let px = pack.sellPrices[pack.sold];
   if (!(px > 0)) return;
-  if (state.orders.some((o) => o.side === "sell" && sameRung(o.price, px, state.factor))) return;
   const m = state.config.market;
+  // Price already traded through this pack sell. Cancel it and rest one level above the mark.
+  if (px <= state.mark) {
+    for (const order of [...state.orders]) {
+      if (isPlusPackOrder(state, order)) dropOrder(state, order, "pack sell traded through — sell above");
+    }
+    px = upLevel(state.mark, state.factor, m.priceDecimals);
+    pack.sellPrices[pack.sold] = px;
+  }
+  if (state.orders.some((o) => o.side === "sell" && sameRung(o.price, px, state.factor))) return;
   const qty = roundQty(Math.min(baseQty(px, state.config.orderNotional, m.sizeDecimals), state.position.size), m.sizeDecimals);
   if (!meetsExchangeMins(state, qty, px)) return;
   placeLimit(state, "sell", px, `plus-pack sell ${pack.sold + 1}/${pack.tickets}`, {

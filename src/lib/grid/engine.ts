@@ -2070,13 +2070,6 @@ export function maintainPair(state: EngineState, why: string) {
     const buyPx = liveBuyTarget(state, levels.buy);
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
     const needBuy = underBuyCap(state) && !upLegOpen(state) && !hasNear(state, buyPx, "buy");
-    if (why.startsWith("arm") || needSell || needBuy) {
-      pushLog(
-        state,
-        "info",
-        `±1 ${why} buy ${levels.buy.toFixed(m.priceDecimals)} sell ${levels.sell.toFixed(m.priceDecimals)} lastFill ${fillAnchor(state)?.toFixed(m.priceDecimals)} hi ${state.highestLvl?.toFixed(m.priceDecimals) ?? "n/a"} cap ${buyUsedUsd(state).toFixed(0)}/${buyCapUsd(state).toFixed(0)} w ${(positionWeight(state) * 100).toFixed(1)}%${isUnderweight(state) ? " under" : ""}`,
-      );
-    }
     if (needSell) {
       placeLimit(state, "sell", liveSellTarget(state, levels.sell), why, {
         reduceOnly: true,
@@ -2088,16 +2081,8 @@ export function maintainPair(state: EngineState, why: string) {
     return;
   }
   const levels = validLevels(state);
-  const m = state.config.market;
-  const needSell = (m.prefer === "short" || !isFlat(state)) && !hasNear(state, levels.sell, "sell");
-  const needBuy = (m.prefer === "long" || !isFlat(state)) && !hasNear(state, levels.buy, "buy");
-  if (why.startsWith("arm") || needSell || needBuy) {
-    pushLog(
-      state,
-      "info",
-      `±1 ${why} buy ${levels.buy.toFixed(m.priceDecimals)} sell ${levels.sell.toFixed(m.priceDecimals)} lastFill ${fillAnchor(state)?.toFixed(m.priceDecimals)} $/lvl ${state.config.orderNotional}`,
-    );
-  }
+  const needSell = (state.config.market.prefer === "short" || !isFlat(state)) && !hasNear(state, levels.sell, "sell");
+  const needBuy = (state.config.market.prefer === "long" || !isFlat(state)) && !hasNear(state, levels.buy, "buy");
   if (needSell) placeLimit(state, "sell", levels.sell, why);
   if (needBuy) placeLimit(state, "buy", levels.buy, why);
 }

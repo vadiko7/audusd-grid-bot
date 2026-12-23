@@ -1152,7 +1152,7 @@ function loadBlotter() {
 function flushBlotter(book: Book) {
   const logs = book.engine.logs;
   if (!logs.length) return;
-  let start = 0;
+  let start = book.blotKey ? -1 : 0;
   if (book.blotKey) {
     for (let i = logs.length - 1; i >= 0; i--) {
       const line = logs[i]!;
@@ -1161,6 +1161,11 @@ function flushBlotter(book: Book) {
         break;
       }
     }
+  }
+  if (start < 0) {
+    const last = logs[logs.length - 1]!;
+    book.blotKey = `${last.ts}|${last.message}`;
+    return;
   }
   if (start >= logs.length) return;
   const fresh = logs.slice(start);

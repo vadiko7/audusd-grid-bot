@@ -232,6 +232,11 @@ export function underBuyCap(state: EngineState, extra = 0): boolean {
   return buyUsedUsd(state) + extra + 1e-9 < buyCapUsd(state);
 }
 
+/** Hard stop. One card may pass its own sleeve. The book may not pass this. */
+export function underTotalCap(state: EngineState, extra = 0): boolean {
+  return totalUsedUsd(state) + extra + 1e-9 < totalCapUsd(state);
+}
+
 function accumulateProxPct(state: EngineState): number {
   return Math.max(state.config.market.proximityMinPct, markProxPct(state));
 }
@@ -976,20 +981,12 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
   if (acc && side === "buy") {
     if (state.position.size < -1e-9) return { reason: "no shorts — will not buy into a short" };
     const spend = opts.notionalUsd != null && opts.notionalUsd > 0 ? opts.notionalUsd : ticket;
-    if (!opts.holdUntilFill && !opts.escapeCap && !underBuyCap(state, spend)) {
+    const room = totalCapUsd(state) - totalUsedUsd(state);
+    if (room + 1e-9 < spend) {
       return {
-        reason: `buy cap ${buyUsedUsd(state).toFixed(0)} ≥ ${buyCapUsd(state).toFixed(0)} (sleeve×${state.config.market.buyCapEquityMult ?? 3})`,
-        extra: { buyUsed: buyUsedUsd(state), buyCap: buyCapUsd(state) },
+        reason: `total ×${state.config.market.buyCapEquityMult ?? 4} capital ${totalUsedUsd(state).toFixed(0)} ≥ ${totalCapUsd(state).toFixed(0)}`,
+        extra: { totalUsed: totalUsedUsd(state), totalCap: totalCapUsd(state) },
       };
-    }
-    if (!opts.holdUntilFill && opts.escapeCap) {
-      const room = totalCapUsd(state) - totalUsedUsd(state);
-      if (room + 1e-9 < spend) {
-        return {
-          reason: `total ×${state.config.market.buyCapEquityMult ?? 4} capital ${totalUsedUsd(state).toFixed(0)} ≥ ${totalCapUsd(state).toFixed(0)}`,
-          extra: { totalUsed: totalUsedUsd(state), totalCap: totalCapUsd(state) },
-        };
-      }
     }
   }
 
@@ -1016,7 +1013,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
 
   if (state.impulse !== "none" && !opts.allowImpulse) {
     if (acc) {
-      if (side === "buy" && !(state.impulse === "sell" && underBuyCap(state))) {
+      if (side === "buy" && !(state.impulse === "sell" && underTotalCap(state))) {
         return {
           reason: `impulse ${state.impulse} — no new buys (Δ ${state.impulseDeltaPct.toFixed(3)}%)`,
           extra: { delta: state.impulseDeltaPct, impulse: state.impulse },
@@ -2084,7 +2081,7 @@ export function maintainPair(state: EngineState, why: string) {
     if (state.impulse === "buy") return;
     const buyPx = liveBuyTarget(state, levels.buy);
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, levels.sell, "sell");
-    const needBuy = underBuyCap(state) && !upLegOpen(state) && !hasNear(state, buyPx, "buy");
+    const needBuy = underTotalCap(state) && !upLegOpen(state) && !hasNear(state, buyPx, "buy");
     if (needSell) {
       placeLimit(state, "sell", liveSellTarget(state, levels.sell), why, {
         reduceOnly: true,
@@ -2125,7 +2122,7 @@ function postFillMissed(state: EngineState, fill: Fill) {
     if (!isFlat(state) && !hasNear(state, up, "sell")) {
       placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, allowStackedHold: true });
     }
-    if (underBuyCap(state) && !upLegOpen(state) && !buyTooDeep(state, down) && !hasNear(state, down, "buy")) {
+    if (underTotalCap(state) && !upLegOpen(state) && !buyTooDeep(state, down) && !hasNear(state, down, "buy")) {
       placeLimit(state, "buy", down, "post-fill −1", { allowStackedHold: true });
     }
     return;
@@ -2605,12 +2602,8 @@ function maybePlaceCapRelief(state: EngineState) {
   if (!state.config.armed || !isAccumulate(state) || state.impulse !== "sell") return;
   if (state.plusPack) return;
   if (state.position.size <= 0) return;
-  if (
-    !state.relief &&
-    state.orders.some((o) => isHoldOrder(o) && o.side === "sell")
-  ) {
-    return;
-  }
+  // A fat card is not force-sold. The user rebalances. Only an open relief keeps following the mark.
+  if (!state.relief) return;
   let replacing = false;
   if (state.relief) {
     const sold = state.relief.baselinePos - state.position.size;
@@ -2629,7 +2622,7 @@ function maybePlaceCapRelief(state: EngineState) {
     } else if (!reliefStillOpen(state) && sold <= 1e-12) state.relief = null;
     else return;
   }
-  if (!replacing && underBuyCap(state)) return;
+  if (!replacing && underTotalCap(state)) return;
   const m = state.config.market;
   const price = roundPrice(state.mark, m.priceDecimals);
   let qty = baseQty(price, state.config.orderNotional, m.sizeDecimals);
@@ -2856,9 +2849,9 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     pushLog(state, "impulse", `${tag} sell skipped — no shorts`);
     return;
   }
-  if (acc && side === "buy" && !underBuyCap(state, state.config.orderNotional)) {
+  if (acc && side === "buy" && !underTotalCap(state, state.config.orderNotional)) {
     noteCoolAnchor(state);
-    pushLog(state, "impulse", `${tag} buy bunch skipped — sleeve full, pack is the missing buy`);
+    pushLog(state, "impulse", `${tag} buy bunch skipped — total full`);
     return;
   }
   const usd = acc && side === "sell" ? sellTicketUsd(state, fresh) : state.config.orderNotional;
@@ -2990,9 +2983,9 @@ function clearKnife(state: EngineState) {
     const levels = fillAnchor(state) ? validLevels(state) : null;
     for (const order of [...state.orders]) {
       if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
-      if (order.side === "buy" && !underBuyCap(state)) {
+      if (order.side === "buy" && !underTotalCap(state)) {
         suppressPendingPlace(state, order);
-        dropOrder(state, order, "impulse — sleeve full");
+        dropOrder(state, order, "impulse — total full");
         state.orders = state.orders.filter((o) => o.id !== order.id);
         continue;
       }
@@ -3088,7 +3081,7 @@ function settleWorking(state: EngineState) {
     state.position.size > 0 &&
     !state.orders.some((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === "sell" && sameRung(o.price, sellPx, state.factor));
   const needBuy =
-    underBuyCap(state) &&
+    underTotalCap(state) &&
     !upLegOpen(state) &&
     !state.orders.some((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === "buy" && sameRung(o.price, buyPx, state.factor));
   if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true, allowStackedHold: true });
@@ -3201,7 +3194,7 @@ export function plusStatus(state: EngineState): string {
     return `${p.tickets} @ ${p.buyPrice} filled ${p.filled.toFixed(1)} sold ${p.sold}`;
   }
   if (!isAccumulate(state) || !(state.position.size > 0) || !(state.mark > 0)) return "off";
-  if (underBuyCap(state, state.config.orderNotional)) return "grid";
+  if (underTotalCap(state, state.config.orderNotional)) return "grid";
   if (canSellInPlus(state)) return "can sell";
   if (plusTickets(state) < 1) return "total full";
   return "waiting";

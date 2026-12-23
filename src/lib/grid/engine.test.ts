@@ -13,6 +13,8 @@ import {
   buyCapUsd,
   buyUsedUsd,
   sleeveUsd,
+  totalCapUsd,
+  underTotalCap,
   isUnderweight,
   positionWeight,
   restoreOrderLog,
@@ -1168,7 +1170,7 @@ describe("engine cycle", () => {
 });
 
 describe("SPCX accumulate", () => {
-  it("blocks new buys at equity × 3 and still places a +PnL reduce-only sell", () => {
+  it("a full sleeve still buys while the total cap has room, and still sells", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 500 });
     const last = 140;
     s.lastFillPrice = last;
@@ -1187,11 +1189,25 @@ describe("SPCX accumulate", () => {
       }),
     });
     const places = s.actions.filter((a) => a.type === "place");
-    assert.ok(!places.some((a) => a.side === "buy"));
+    assert.ok(buyUsedUsd(s) >= buyCapUsd(s), "this card is over its own sleeve");
+    assert.ok(underTotalCap(s, 25), "the book still has room");
+    assert.ok(places.some((a) => a.side === "buy"), "the sleeve does not block the buy");
     const sell = places.find((a) => a.side === "sell");
     assert.ok(sell);
     assert.equal(sell.reduceOnly, true);
-    assert.ok(buyUsedUsd(s) >= buyCapUsd(s));
+    s.portfolioUsedUsd = totalCapUsd(s);
+    s.actions = [];
+    step(s, {
+      now: 4_000,
+      mark: 140.2,
+      live: liveAccount({
+        equity: 500,
+        position: { size: 11, entry: 138 },
+        positionNotional: 1542,
+        orders: s.orders,
+      }),
+    });
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy"), "the total cap blocks the next buy");
   });
 
   it("sells 25% at/above highest_lvl and 90% below, never shorts", () => {
@@ -1851,7 +1867,7 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.orders.some((o) => o.impulseProbe), "the up leg does not leave a probe");
   });
 
-  it("sell impulse with a full buy cap sells one ticket, and a cool above that sell does not buy it back there", () => {
+  it("a full sleeve on a sell impulse does not force a clip while the total has room", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 500 });
     s.lastFillPrice = 130;
     s.lastFillSide = "buy";
@@ -1870,24 +1886,12 @@ describe("SPCX accumulate", () => {
     step(s, { now: 10_000, mark: 136, live: live(11, 136) });
     assert.equal(s.impulse, "sell");
     assert.ok(buyUsedUsd(s) >= buyCapUsd(s));
-    const clip = s.actions.find((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief"));
-    assert.ok(clip, "one reduce-only clip while the dump is on, above a buy we already have");
-    assert.equal(clip.reduceOnly, true);
-    const one = baseQty(136, 25, SPCX.sizeDecimals);
-    assert.ok(Math.abs(clip.qty - one) / one < 0.15, "clip is one $25 ticket, not the whole bag");
-    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy"));
-    const sold = clip.qty;
-    step(s, { now: 12_000, mark: 137, live: live(11 - sold, 137) });
-    assert.equal(s.impulse, "none");
-    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy" && a.price >= 136), "do not buy the clip back at or above the sell");
-    const down = s.actions.find((a) => a.type === "place" && a.side === "buy" && a.why.includes("one lvl bunch"));
-    assert.ok(down, "no bunch under the start — one level below the sell");
-    assert.ok(Math.abs(down.price - downLevel(136, SPCX.defaultFactor, SPCX.priceDecimals)) < 0.001);
-    assert.ok(Math.abs(down.qty - sold) / sold < 0.05);
-    assert.ok(!s.actions.some((a) => a.type === "place" && a.why.includes("impulse-cool")), "do not also buy the whole dump");
+    assert.ok(underTotalCap(s, 25));
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.why.includes("cap-relief")), "a fat card is not force-sold");
+    assert.ok(s.actions.some((a) => a.type === "place" && a.side === "buy"), "the total still has room, so the buy is placed");
   });
 
-  it("a cool above the down-impulse sell adds that size onto the bunch under the start", () => {
+  it("a cool does not force a clip onto the bunch just because the sleeve is full", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 500 });
     s.lastFillPrice = 130;
     s.lastFillSide = "buy";
@@ -1916,15 +1920,8 @@ describe("SPCX accumulate", () => {
         orders,
       });
     step(s, { now: 10_000, mark: 136, live: live(11, 136, [bunch]) });
-    const clip = s.actions.find((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief"));
-    assert.ok(clip);
-    const sold = clip.qty;
-    step(s, { now: 12_000, mark: 137, live: live(11 - sold, 137, []) });
-    const added = s.actions.find((a) => a.type === "place" && a.side === "buy" && a.why.includes("added to bunch"));
-    assert.ok(added, "the sold clip is added to the bunch below the impulse start");
-    assert.ok(Math.abs(added.price - 132) < 0.001);
-    assert.ok(added.qty > 0.2 + sold * 0.5);
-    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy" && a.price >= 136));
+    assert.ok(buyUsedUsd(s) >= buyCapUsd(s));
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.why.includes("cap-relief")));
   });
 
   it("arms ETH from last fill with no 50s history", () => {
@@ -1948,7 +1945,7 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief")));
   });
 
-  it("a book with no room for another ticket still sells one clip, and moves it when price leaves", () => {
+  it("a card over its sleeve still buys while the total has room", () => {
     const s = createInitialState({ market: XAU, startingEquity: 4000 });
     const cap = buyCapUsd(s);
     const mark = 3728;
@@ -1968,19 +1965,10 @@ describe("SPCX accumulate", () => {
       });
     step(s, { now: 10_000, mark, live: live(mark, []) });
     assert.equal(s.impulse, "sell");
-    assert.ok(buyUsedUsd(s) >= cap, "at the cap, a full clip is allowed");
-    const clip = s.actions.find((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief"));
-    assert.ok(clip && clip.type === "place", "no room for a buy, so one sell is working");
-    assert.equal(clip.reduceOnly, true);
-    const left = roundPrice(mark * (1 - 0.012), XAU.priceDecimals);
-    step(s, { now: 20_000, mark: left, live: live(left, s.orders) });
-    assert.equal(s.impulse, "sell");
-    const again = s.actions.find((a) => a.type === "place" && a.side === "sell" && a.why.includes("cap-relief"));
-    assert.ok(again && again.type === "place" && Math.abs(again.price - left) < 0.05, "the sell follows the mark");
-    assert.ok(
-      s.actions.some((a) => a.type === "cancel" && a.price === clip.price),
-      "the sell that price left is cancelled",
-    );
+    assert.ok(buyUsedUsd(s) >= cap, "over its own sleeve");
+    assert.ok(underTotalCap(s, 25), "total still open");
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.why.includes("cap-relief")), "a fat card is not force-sold on the way down");
+    assert.ok(!s.logs.some((l) => l.message.includes("sleeve full")), "the sleeve is not the stop");
   });
 
   it("harvest sell at/above highest_lvl is 25% of ticket floored at $13, scales with $/lvl", () => {
@@ -2049,7 +2037,9 @@ describe("SPCX accumulate", () => {
         orders: [],
       }),
     });
-    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "buy"));
+    assert.ok(buyUsedUsd(s) >= buyCapUsd(s), "over its own sleeve");
+    assert.ok(underTotalCap(s, 25));
+    assert.ok(s.actions.some((a) => a.type === "place" && a.side === "buy"), "the sleeve does not block the buy");
     assert.ok(s.actions.some((a) => a.type === "place" && a.side === "sell" && a.reduceOnly));
   });
 

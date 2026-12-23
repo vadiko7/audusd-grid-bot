@@ -986,7 +986,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
       const room = totalCapUsd(state) - totalUsedUsd(state);
       if (room + 1e-9 < spend) {
         return {
-          reason: `total ×${state.config.market.buyCapEquityMult ?? 4.5} capital ${totalUsedUsd(state).toFixed(0)} ≥ ${totalCapUsd(state).toFixed(0)}`,
+          reason: `total ×${state.config.market.buyCapEquityMult ?? 4} capital ${totalUsedUsd(state).toFixed(0)} ≥ ${totalCapUsd(state).toFixed(0)}`,
           extra: { totalUsed: totalUsedUsd(state), totalCap: totalCapUsd(state) },
         };
       }

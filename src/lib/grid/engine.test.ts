@@ -2060,7 +2060,7 @@ describe("SPCX accumulate", () => {
     assert.equal(ETH.defaultFactor, 1.008);
     assert.equal(ETH.impulseTriggerPct, 1.25);
     assert.equal(ETH.impulseCoolPct, 0.56);
-    assert.equal(ETH.buyCapEquityMult, 4.5);
+    assert.equal(ETH.buyCapEquityMult, 4);
     assert.equal(ETH.proximityMinPct, 1);
     assert.equal(ETH.proximityMult, 1.25);
     const p = 2483.42;
@@ -2118,7 +2118,7 @@ describe("SPCX accumulate", () => {
     assert.equal(XAU.defaultFactor, 1.005);
     assert.equal(XAU.impulseTriggerPct, 0.65);
     assert.equal(XAU.impulseCoolPct, 0.35);
-    assert.equal(XAU.buyCapEquityMult, 4.5);
+    assert.equal(XAU.buyCapEquityMult, 4);
     const p = 4424.04;
     const lv = levelsFromAnchor(p, XAU, XAU.defaultFactor);
     assert.equal(lv.buy, roundPrice(p / 1.005, 2));
@@ -2402,7 +2402,7 @@ describe("SPCX accumulate", () => {
 });
 
 describe("portfolio sleeves", () => {
-  it("weights sum to 90% of full equity; cap is sleeve × 4.5", () => {
+  it("weights sum to 90% of full equity; cap is sleeve × 4", () => {
     const sum = Object.values(MARKETS)
       .filter((m) => m.weight)
       .reduce((a, m) => a + (m.weight ?? 0), 0);
@@ -2422,7 +2422,7 @@ describe("portfolio sleeves", () => {
     s.accountEquity = 10_000;
     s.mark = 150;
     assert.equal(Math.round(sleeveUsd(s)), 1850);
-    assert.equal(Math.round(buyCapUsd(s)), 8325);
+    assert.equal(Math.round(buyCapUsd(s)), 7400);
   });
 
   it("ANT does not sell when no buy is under the sell", () => {

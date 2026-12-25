@@ -2726,18 +2726,18 @@ function mergeNearBunch(
     (old) =>
       !near.includes(old) &&
       !withinSpacingPct(state, old.price, state.mark) &&
-      legReached(old.price, state.impulseLegOrigin, state.impulseTurn),
+      tradedThroughOrder(side, old.price, state.impulseLegOrigin, state.impulseTurn),
   );
   const folded = others.filter(
     (old) =>
-      legReached(old.price, state.impulseLegOrigin, state.impulseTurn) ||
+      tradedThroughOrder(other, old.price, state.impulseLegOrigin, state.impulseTurn) ||
       withinSpacingPct(state, old.price, freshPrice),
   );
   let price = freshPrice;
   let qty = freshQty;
   for (const old of near) {
     qty += old.qty;
-    if (legReached(old.price, state.impulseLegOrigin, state.impulseTurn)) continue;
+    if (tradedThroughOrder(side, old.price, state.impulseLegOrigin, state.impulseTurn)) continue;
     if (!restsBeyondMarket(side, old.price, state.mark)) continue;
     if (Math.abs(old.price - state.mark) > Math.abs(price - state.mark) + 1e-12) price = old.price;
   }
@@ -2747,7 +2747,7 @@ function mergeNearBunch(
     price: roundPrice(price, state.config.market.priceDecimals),
     qty,
     summed: near.length + traded.length + folded.length > 0,
-    ranPast: traded.length > 0 || folded.some((old) => legReached(old.price, state.impulseLegOrigin, state.impulseTurn)),
+    ranPast: traded.length > 0 || folded.some((old) => tradedThroughOrder(other, old.price, state.impulseLegOrigin, state.impulseTurn)),
     atFarther: Math.abs(price - freshPrice) > 1e-9,
   };
 }
@@ -2788,20 +2788,22 @@ function snapshotHolds(state: EngineState): OpenHold[] {
   return out;
 }
 
-/** The finished leg traded this price. Origin → extreme, either direction. */
-function legReached(price: number, origin: number | null, extreme: number | null): boolean {
+/** The finished leg traded this price in the direction that fills the order. A buy fills on the way down. A sell fills on the way up. */
+function tradedThroughOrder(side: Side, price: number, origin: number | null, extreme: number | null): boolean {
   if (!(price > 0) || !(extreme != null && extreme > 0)) return false;
   const start = origin != null && origin > 0 ? origin : extreme;
   const lo = Math.min(start, extreme);
   const hi = Math.max(start, extreme);
-  return price >= lo - 1e-9 && price <= hi + 1e-9;
+  if (price < lo - 1e-9 || price > hi + 1e-9) return false;
+  if (side === "buy") return extreme < start - 1e-12;
+  return extreme > start + 1e-12;
 }
 
 /** Old bunch the leg never traded, and the end is more than one spacing away. Put the same limit back. */
 function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: number): void {
   const m = state.config.market;
   for (const ticket of saved) {
-    if (legReached(ticket.price, state.impulseLegOrigin, state.impulseTurn)) continue;
+    if (tradedThroughOrder(ticket.side, ticket.price, state.impulseLegOrigin, state.impulseTurn)) continue;
     if (!(endPrice > 0) || withinSpacingPct(state, ticket.price, endPrice)) continue;
     if (state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor))) continue;
     let qty = ticket.qty;

@@ -1602,41 +1602,40 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.orders.some((o) => Math.abs(o.price - first.price) < 0.05));
   });
 
-  it("a bunch the leg traded through is added to the new bunch on the other side", () => {
-    const s = createInitialState({ market: SPCX, startingEquity: 8000 });
-    s.lastFillPrice = 140;
+  it("an up leg puts the stale buy back and still sells at the cool", () => {
+    const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
+    s.lastFillPrice = 375;
     s.lastFillAt = 1;
-    s.highestLvl = 140;
-    s.position = { size: 4, entry: 138 };
+    s.highestLvl = 375;
+    s.position = { size: 2, entry: 370 };
     setArmed(s, true);
-    const oldSell = {
-      id: "old-sell",
-      side: "sell" as const,
-      price: 139.4,
-      qty: 0.3,
-      notional: 41.8,
+    const stale = {
+      id: "stale-buy",
+      side: "buy" as const,
+      price: 382.31,
+      qty: 0.2,
+      notional: 76.46,
       placedAt: 1,
       mine: true,
       holdUntilFill: true,
     };
     const live = (mark: number, orders: typeof s.orders = []) =>
       liveAccount({
-        equity: 8000,
-        position: { size: 4, entry: 138 },
-        positionNotional: 4 * mark,
+        equity: 10_000,
+        position: { size: 2, entry: 370 },
+        positionNotional: 2 * mark,
         orders,
       });
-    step(s, { now: 10_000, mark: 136, live: live(136, [oldSell]) });
-    assert.equal(s.impulse, "sell");
-    assert.ok(!s.orders.some((o) => o.id === "old-sell"), "the new impulse takes the old sell off");
-    assert.ok(s.openHolds.some((t) => t.parked && t.side === "sell"));
-    step(s, { now: 12_000, mark: 138.2, live: live(138.2) });
-    assert.equal(s.impulse, "buy", "the bounce switches");
-    const buys = s.orders.filter((o) => o.holdUntilFill && o.side === "buy");
-    assert.equal(buys.length, 1, "the traded-through sell is summed into the new buy, not left off");
-    const fresh = baseQty(138.2, 25, SPCX.sizeDecimals);
-    assert.ok(buys[0]!.qty > fresh + 0.2, `old 0.30 added, got ${buys[0]?.qty}`);
-    assert.ok(!s.orders.some((o) => o.side === "sell" && Math.abs(o.price - 139.4) < 0.05));
+    step(s, { now: 10_000, mark: 392.3, live: live(392.3, [stale]) });
+    assert.equal(s.impulse, "buy");
+    assert.ok(!s.orders.some((o) => o.id === "stale-buy"), "the up impulse takes the buy off");
+    step(s, { now: 12_000, mark: 388.5, live: live(388.5) });
+    assert.equal(s.impulse, "none");
+    const buy = s.orders.find((o) => o.side === "buy" && o.holdUntilFill && Math.abs(o.price - 382.31) < 0.05);
+    assert.ok(buy, "the rally traded above 382.31, not through the buy, so the buy comes back");
+    assert.ok(Math.abs(buy.qty - 0.2) < 0.01, `the bunch size stays, got ${buy?.qty}`);
+    const sell = s.orders.find((o) => o.side === "sell" && o.holdUntilFill);
+    assert.ok(sell && Math.abs(sell.price - 388.5) < 0.2, `the up cool still places its sell, got ${sell?.price}`);
   });
 
   it("a cancelled bunch is placed back when price never reaches it", () => {

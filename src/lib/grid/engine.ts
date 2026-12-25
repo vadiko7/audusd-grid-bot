@@ -2711,7 +2711,7 @@ function restsBeyondMarket(side: Side, price: number, mark: number): boolean {
   return side === "buy" ? price < mark - 1e-12 : price > mark + 1e-12;
 }
 
-/** Within one level: sum. Price moves only to an old bunch farther past the market. Closer, or before the market, joins the new order. Traded through always joins the new order, including the other side. */
+/** Within one level: sum, same side only. Price moves only to an old bunch farther past the market. Closer, or before the market, joins the new order. */
 function mergeNearBunch(
   state: EngineState,
   side: Side,
@@ -2719,19 +2719,12 @@ function mergeNearBunch(
   freshQty: number,
 ): { price: number; qty: number; summed: boolean; ranPast: boolean; atFarther: boolean } {
   const holds = sameSideHolds(state, side);
-  const other: Side = side === "buy" ? "sell" : "buy";
-  const others = sameSideHolds(state, other);
   const near = holds.filter((old) => withinSpacingPct(state, old.price, freshPrice));
   const traded = holds.filter(
     (old) =>
       !near.includes(old) &&
       !withinSpacingPct(state, old.price, state.mark) &&
       tradedThroughOrder(side, old.price, state.impulseLegOrigin, state.impulseTurn, state.mark),
-  );
-  const folded = others.filter(
-    (old) =>
-      tradedThroughOrder(other, old.price, state.impulseLegOrigin, state.impulseTurn, state.mark) ||
-      withinSpacingPct(state, old.price, freshPrice),
   );
   let price = freshPrice;
   let qty = freshQty;
@@ -2742,30 +2735,34 @@ function mergeNearBunch(
     if (Math.abs(old.price - state.mark) > Math.abs(price - state.mark) + 1e-12) price = old.price;
   }
   for (const old of traded) qty += old.qty;
-  for (const old of folded) qty += old.qty;
   return {
     price: roundPrice(price, state.config.market.priceDecimals),
     qty,
-    summed: near.length + traded.length + folded.length > 0,
-    ranPast: traded.length > 0 || folded.some((old) => tradedThroughOrder(other, old.price, state.impulseLegOrigin, state.impulseTurn, state.mark)),
+    summed: near.length + traded.length > 0,
+    ranPast: traded.length > 0,
     atFarther: Math.abs(price - freshPrice) > 1e-9,
   };
 }
 
-function dropOtherBotOrders(state: EngineState, why: string, keep?: GridOrder) {
-  // A bunch only replaces other bunches. ±1 and the pack are a different group.
+function dropOtherBotOrders(state: EngineState, why: string, keep?: GridOrder, side?: Side) {
+  // A bunch only replaces other bunches of the same side. The other side stays.
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || !isHoldOrder(order)) continue;
+    if (side && order.side !== side) continue;
     if (keep && order.id === keep.id) continue;
     dropOrder(state, order, why);
     state.orders = state.orders.filter((o) => o.id !== order.id);
   }
   state.openHolds = state.openHolds.filter(
     (t) =>
+      (side != null && t.side !== side) ||
       (keep != null && t.side === keep.side && sameRung(t.price, keep.price, state.factor)) ||
       state.orders.some((o) => isHoldOrder(o) && o.side === t.side && sameRung(o.price, t.price, state.factor)),
   );
-  for (const ticket of state.openHolds) ticket.parked = false;
+  for (const ticket of state.openHolds) {
+    if (side && ticket.side !== side) continue;
+    ticket.parked = false;
+  }
 }
 
 function releaseRelief(state: EngineState, why: string): boolean {
@@ -2810,12 +2807,13 @@ function tradedThroughOrder(
   return extreme > start + 1e-12;
 }
 
-/** Old bunch the leg never traded, and the end is more than one spacing away. Put the same limit back. */
-function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: number): void {
+/** Same side the leg took is not put back. The other side is put back on its own side. */
+function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: number, freshSide: Side): void {
   const m = state.config.market;
   for (const ticket of saved) {
-    if (tradedThroughOrder(ticket.side, ticket.price, state.impulseLegOrigin, state.impulseTurn, endPrice)) continue;
-    if (!(endPrice > 0) || withinSpacingPct(state, ticket.price, endPrice)) continue;
+    const same = ticket.side === freshSide;
+    if (same && tradedThroughOrder(ticket.side, ticket.price, state.impulseLegOrigin, state.impulseTurn, endPrice)) continue;
+    if (same && (!(endPrice > 0) || withinSpacingPct(state, ticket.price, endPrice))) continue;
     if (state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor))) continue;
     let qty = ticket.qty;
     const reducing =
@@ -2849,8 +2847,8 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   const why = tag === "cool" ? "cool replace" : "switch replace";
   const fresh = restOffCross(state, side);
   const giveBack = () => {
-    dropOtherBotOrders(state, why);
-    putBackUnreached(state, saved, end);
+    dropOtherBotOrders(state, why, undefined, side);
+    putBackUnreached(state, saved, end, side);
   };
   if (isFlat(state) && side !== (m.prefer === "long" ? "buy" : "sell")) {
     giveBack();
@@ -2865,7 +2863,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     return;
   }
   if (acc && side === "buy" && !underTotalCap(state, state.config.orderNotional)) {
-    putBackUnreached(state, saved, end);
+    putBackUnreached(state, saved, end, side);
     state.openHolds = state.openHolds.filter(
       (t) => !t.parked || !state.orders.some((o) => o.side === t.side && sameRung(o.price, t.price, state.factor)),
     );
@@ -2896,8 +2894,8 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   if (existing && Math.abs(existing.qty - qty) <= Math.max(1e-9, qty * 0.02)) {
     const ticket = state.openHolds.find((t) => t.side === side && sameRung(t.price, existing.price, state.factor));
     if (ticket) ticket.parked = false;
-    dropOtherBotOrders(state, why, existing);
-    putBackUnreached(state, saved, end);
+    dropOtherBotOrders(state, why, existing, side);
+    putBackUnreached(state, saved, end, side);
     state.campaignBunched = true;
     pushLog(
       state,
@@ -2906,7 +2904,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     );
     return;
   }
-  dropOtherBotOrders(state, why);
+  dropOtherBotOrders(state, why, undefined, side);
   const placeWhy = tag === "cool" ? "impulse-cool bunch @ mark" : "impulse-switch bunch @ mark";
   if (
     !placeLimit(state, side, price, placeWhy, {
@@ -2919,12 +2917,12 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
       allowStackedHold: true,
     })
   ) {
-    putBackUnreached(state, saved, end);
+    putBackUnreached(state, saved, end, side);
     noteCoolAnchor(state);
     pushLog(state, "impulse", `${tag} bunch not placed — anchor follows the mark`);
     return;
   }
-  putBackUnreached(state, saved, end);
+  putBackUnreached(state, saved, end, side);
   state.lastFillPrice = price;
   state.lastFillSide = side;
   state.lastFillAt = state.now;

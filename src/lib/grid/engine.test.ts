@@ -1636,6 +1636,8 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs(buy.qty - 0.2) < 0.01, `the bunch size stays, got ${buy?.qty}`);
     const sell = s.orders.find((o) => o.side === "sell" && o.holdUntilFill);
     assert.ok(sell && Math.abs(sell.price - 388.5) < 0.2, `the up cool still places its sell, got ${sell?.price}`);
+    const fresh = baseQty(sell!.price, 25, TSLA.sizeDecimals);
+    assert.ok(sell!.qty < fresh + 0.05, "the buy stays a buy — it is not added to the sell");
   });
 
   it("a buy left above the market is summed, not put back", () => {
@@ -3180,13 +3182,14 @@ describe("proximity leftovers", () => {
     assert.equal(sells.length, 2, `new sell plus unreached 132.18: ${sells.map((o) => o.price).join(",")}`);
     assert.ok(sells.some((o) => Math.abs(o.price - 129.53) < 0.05), "switch sell at the mark");
     assert.ok(sells.some((o) => Math.abs(o.price - 132.18) < 0.02), "132.18 was above the high, so it comes back");
-    assert.equal(buys.filter((o) => !o.holdUntilFill).length, 1, "sleeve has room, so the ±1 buy stays on the way down");
+    assert.equal(buys.filter((o) => o.holdUntilFill).length, 4, "a sell switch does not take the buy bunches");
+    assert.equal(buys.filter((o) => !o.holdUntilFill).length, 0, "the buy rungs are already the bunches");
     assert.ok(s.orders.some((o) => o.id === "manual"));
     assert.ok(!s.logs.some((l) => l.message.includes("impulse start after cool")));
     const resting = s.orders.filter((o) => o.mine !== false);
     step(s, { now: 22_000, mark: 129.53, live: live(129.53, resting) });
     assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "sell").length, 2);
-    assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "buy" && !o.holdUntilFill).length, 1);
+    assert.equal(s.orders.filter((o) => o.mine !== false && o.side === "buy" && o.holdUntilFill).length, 4);
   });
 
   it("TSLA drops a stale bid line that is not the ±1 around last fill", () => {

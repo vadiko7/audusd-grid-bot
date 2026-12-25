@@ -1638,6 +1638,41 @@ describe("SPCX accumulate", () => {
     assert.ok(sell && Math.abs(sell.price - 388.5) < 0.2, `the up cool still places its sell, got ${sell?.price}`);
   });
 
+  it("a buy left above the market is summed, not put back", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 8000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.highestLvl = 140;
+    s.position = { size: 4, entry: 138 };
+    setArmed(s, true);
+    const above = {
+      id: "above-buy",
+      side: "buy" as const,
+      price: 139.4,
+      qty: 0.3,
+      notional: 42,
+      placedAt: 1,
+      mine: true,
+      holdUntilFill: true,
+    };
+    const live = (mark: number, orders: typeof s.orders = []) =>
+      liveAccount({
+        equity: 8000,
+        position: { size: 4, entry: 138 },
+        positionNotional: 4 * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 136, live: live(136, [above]) });
+    assert.equal(s.impulse, "sell");
+    step(s, { now: 12_000, mark: 137, live: live(137) });
+    assert.equal(s.impulse, "none");
+    assert.ok(!s.orders.some((o) => Math.abs(o.price - 139.4) < 0.05), "139.40 is above the mark, putting it back would fill now");
+    const buy = s.orders.find((o) => o.holdUntilFill && o.side === "buy");
+    assert.ok(buy && Math.abs(buy.price - 137) < 0.05, "the down leg ended down, so the size joins the new extreme");
+    const fresh = baseQty(137, 25, SPCX.sizeDecimals);
+    assert.ok(buy!.qty > fresh + 0.2);
+  });
+
   it("a cancelled bunch is placed back when price never reaches it", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 8000 });
     s.lastFillPrice = 140;

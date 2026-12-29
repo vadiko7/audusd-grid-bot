@@ -440,9 +440,10 @@ describe("engine cycle", () => {
     const oldBuy = downLevel(last, NATGAS.defaultFactor, NATGAS.priceDecimals);
     setArmed(s, true);
     const crossed = levelsFromAnchor(last, NATGAS, NATGAS.defaultFactor).sell;
+    const pastStart = roundPrice(last * (1 + (NATGAS.impulseTriggerPct + 0.05) / 100), NATGAS.priceDecimals);
     step(s, {
       now: 2_000,
-      mark: roundPrice(crossed * 1.0008, NATGAS.priceDecimals),
+      mark: Math.max(roundPrice(crossed * 1.0008, NATGAS.priceDecimals), pastStart),
       live: liveAccount({
         equity: 500,
         position: { size: 35, entry: last },
@@ -1525,7 +1526,7 @@ describe("SPCX accumulate", () => {
     assert.ok(!s.actions.some((a) => a.type === "place" && a.why.includes("catch-exit")));
   });
 
-  it("NATGAS 1-step dump cool still bunches a hold-until-fill buy at mid", () => {
+  it("NATGAS cools one 0.75% level back after a 1% impulse and bunches the buy", () => {
     const s = createInitialState({ market: NATGAS, startingEquity: 10_000 });
     const last = 2.85;
     s.lastFillPrice = last;
@@ -1533,7 +1534,7 @@ describe("SPCX accumulate", () => {
     s.highestLvl = last;
     s.position = { size: 40, entry: 2.8 };
     const t0 = 10_000;
-    const dumped = roundPrice(last / NATGAS.defaultFactor, NATGAS.priceDecimals);
+    const dumped = roundPrice(last * (1 - (NATGAS.impulseTriggerPct + 0.05) / 100), NATGAS.priceDecimals);
     s.markHistory = [
       { t: t0, p: last },
       { t: t0 + 50_000, p: dumped },
@@ -1549,9 +1550,9 @@ describe("SPCX accumulate", () => {
     assert.equal(s.impulse, "sell");
     const bounced = roundPrice(dumped * NATGAS.defaultFactor, NATGAS.priceDecimals);
     step(s, { now: t0 + 52_000, mark: bounced, live });
-    assert.equal(s.impulse, "buy", "one level is already past NATGAS trigger, so the bounce switches");
+    assert.equal(s.impulse, "none", "one 0.75% level back cools; it is not a 1% switch");
     const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "buy");
-    assert.ok(bunch, "1 missed rung must bunch");
+    assert.ok(bunch, "cooled leg bunches the buy");
     assert.ok(Math.abs(bunch.price - bounced) < 0.02);
     assert.equal(bunch.holdUntilFill, true);
   });

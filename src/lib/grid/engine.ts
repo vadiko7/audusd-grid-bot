@@ -1301,6 +1301,7 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
   const price = roundPrice(target, m.priceDecimals);
   if (
     why !== "spacing sum bunch" &&
+    why !== "sum crossed bunch" &&
     !/impulse-cool|impulse-switch|restore unreached|recuperate|one lvl bunch|cap-relief/.test(why) &&
     sumInsideBunch(state, side, price, opts)
   ) {
@@ -1308,7 +1309,7 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
   }
   const freshBunch =
     opts.holdUntilFill === true &&
-    /impulse-cool bunch|impulse-switch bunch|restore unreached|cap-relief|one lvl bunch|recuperate|spacing sum bunch/.test(why);
+    /impulse-cool bunch|impulse-switch bunch|restore unreached|cap-relief|one lvl bunch|recuperate|spacing sum bunch|sum crossed bunch/.test(why);
   if (isAccumulate(state) && !freshBunch && why !== "restore ±1" && !opts.escapeCap && fillAnchor(state)) {
     const allowed = accumulateTargets(state);
     const onTarget = allowed.some((t) => t.side === side && sameRung(t.price, price, state.factor));
@@ -1438,6 +1439,10 @@ function chaseParked(state: EngineState) {
       (t) => t.parked && t.side === order.side && sameRung(t.price, order.price, state.factor),
     );
     if (!ticket) continue;
+    if (shouldLeaveBunch(state, order.side, order.price)) {
+      ticket.parked = false;
+      continue;
+    }
     state.orders = state.orders.filter((o) => o.id !== order.id);
     emitCancel(state, order, "parked bunch still on book");
     closeOrderRecord(state, order, "canceled");
@@ -2729,7 +2734,7 @@ function restsBeyondMarket(side: Side, price: number, mark: number): boolean {
   return side === "buy" ? price < mark - 1e-12 : price > mark + 1e-12;
 }
 
-/** Within one level: sum, same side only. Price moves only to an old bunch farther past the market. Closer, or before the market, joins the new order. */
+/** Within one level: sum, same side only. A bunch left 5 levels out is not summed until the mark is within 2. */
 function mergeNearBunch(
   state: EngineState,
   side: Side,
@@ -2741,6 +2746,7 @@ function mergeNearBunch(
   const traded = holds.filter(
     (old) =>
       !near.includes(old) &&
+      !shouldLeaveBunch(state, side, old.price) &&
       !withinSpacingPct(state, old.price, state.mark) &&
       tradedThroughOrder(side, old.price, state.impulseLegOrigin, state.impulseTurn, state.mark),
   );
@@ -2768,6 +2774,7 @@ function dropOtherBotOrders(state: EngineState, why: string, keep?: GridOrder, s
     if (!isMineOrder(order) || !isHoldOrder(order)) continue;
     if (side && order.side !== side) continue;
     if (keep && order.id === keep.id) continue;
+    if (shouldLeaveBunch(state, order.side, order.price)) continue;
     dropOrder(state, order, why);
     state.orders = state.orders.filter((o) => o.id !== order.id);
   }
@@ -3027,11 +3034,118 @@ function impulseSwitchCatch(state: EngineState): void {
   placeImpulseBunch(state, side, "switch");
 }
 
-/** Impulse start takes bunches off the book and keeps the size for the cool or the switch. */
+/** A buy below the mark, or a sell above it, that is 5 levels out. It stays until the mark is within 2. */
+function shouldLeaveBunch(state: EngineState, side: Side, price: number): boolean {
+  if (!restsBeyondMarket(side, price, state.mark)) return false;
+  const steps = stepsAway(price, state.mark, state.factor);
+  if (steps >= 5) return true;
+  const ticket = state.openHolds.find((t) => t.side === side && sameRung(t.price, price, state.factor));
+  return Boolean(ticket?.leave) && steps > 2;
+}
+
+function crossedBunch(state: EngineState, side: Side, price: number): boolean {
+  const origin = state.impulseLegOrigin ?? state.campaignOrigin ?? state.impulseOrigin;
+  const extreme = state.impulseTurn ?? state.impulseExtreme ?? state.campaignExtreme;
+  return tradedThroughOrder(side, price, origin, extreme, state.mark);
+}
+
+function cancelHoldOrder(state: EngineState, order: GridOrder, why: string): void {
+  suppressPendingPlace(state, order);
+  state.orders = state.orders.filter((o) => o.id !== order.id);
+  state.holdIds = state.holdIds.filter((id) => id !== order.id);
+  emitCancel(state, order, why);
+  closeOrderRecord(state, order, "canceled");
+  pushLog(
+    state,
+    "clean",
+    `clean ${order.side.toUpperCase()} ${order.price.toFixed(state.config.market.priceDecimals)} — ${why}`,
+  );
+}
+
+/** Mark is within 2 levels of a bunch that was left out at 5. Crossed size joins the closer same-side bunch. Not crossed stays where it was. */
+function foldCloseCrossed(state: EngineState): void {
+  if (!state.config.armed || !(state.mark > 0)) return;
+  const m = state.config.market;
+  for (const side of ["buy", "sell"] as const) {
+    const mine = state.orders.filter((o) => isMineOrder(o) && isHoldOrder(o) && o.side === side);
+    for (const order of [...mine]) {
+      const ticket = state.openHolds.find((t) => t.side === side && sameRung(t.price, order.price, state.factor));
+      if (!ticket?.leave) continue;
+      const steps = stepsAway(order.price, state.mark, state.factor);
+      const crossed = !restsBeyondMarket(side, order.price, state.mark) || crossedBunch(state, side, order.price);
+      if (!crossed) {
+        if (steps <= 2) {
+          ticket.leave = false;
+          ticket.parked = false;
+        }
+        continue;
+      }
+      if (steps > 2 && restsBeyondMarket(side, order.price, state.mark)) continue;
+      const closer = mine
+        .filter((o) => o.id !== order.id && state.orders.some((live) => live.id === o.id))
+        .filter((o) => stepsAway(o.price, state.mark, state.factor) + 1e-9 < steps)
+        .sort(
+          (a, b) =>
+            stepsAway(a.price, state.mark, state.factor) - stepsAway(b.price, state.mark, state.factor),
+        )[0];
+      if (!closer || !state.orders.some((o) => o.id === closer.id)) {
+        ticket.parked = true;
+        ticket.leave = false;
+        cancelHoldOrder(state, order, "price crossed the bunch — sum on the next bunch");
+        continue;
+      }
+      const reducing =
+        (state.position.size > 0 && side === "sell") ||
+        (state.position.size < 0 && side === "buy") ||
+        (isAccumulate(state) && side === "sell");
+      let qty = roundQty(closer.qty + order.qty, m.sizeDecimals);
+      if (reducing) qty = roundQty(Math.min(qty, Math.abs(state.position.size)), m.sizeDecimals);
+      const price = closer.price;
+      cancelHoldOrder(state, order, "crossed bunch summed");
+      forgetOpenHold(state, order);
+      cancelHoldOrder(state, closer, "crossed bunch summed");
+      const placed = placeLimit(state, side, price, "sum crossed bunch", {
+        qty,
+        reduceOnly: reducing,
+        allowExtra: true,
+        allowImpulse: true,
+        holdUntilFill: true,
+        ignoreJustFilled: true,
+        allowStackedHold: true,
+      });
+      if (!placed) {
+        placeLimit(state, side, price, "sum crossed bunch", {
+          qty: closer.qty,
+          reduceOnly: reducing,
+          allowExtra: true,
+          allowImpulse: true,
+          holdUntilFill: true,
+          ignoreJustFilled: true,
+          allowStackedHold: true,
+        });
+      }
+    }
+  }
+}
+
+/** Impulse start takes near bunches off the book. A bunch 5 levels out stays until the mark is within 2. */
 function parkLiveHolds(state: EngineState) {
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || !isHoldOrder(order)) continue;
+    if (shouldLeaveBunch(state, order.side, order.price)) {
+      const ticket = rememberOpenHold(state, order);
+      ticket.parked = false;
+      ticket.leave = true;
+      continue;
+    }
     const ticket = rememberOpenHold(state, order);
+    const steps = stepsAway(order.price, state.mark, state.factor);
+    if (ticket.leave && steps <= 2 && restsBeyondMarket(order.side, order.price, state.mark) && !crossedBunch(state, order.side, order.price)) {
+      ticket.parked = false;
+      ticket.leave = false;
+      continue;
+    }
+    ticket.leave = false;
     ticket.parked = true;
     ticket.triedAt = state.now;
     suppressPendingPlace(state, order);
@@ -3045,7 +3159,12 @@ function parkLiveHolds(state: EngineState) {
       `park ${order.side.toUpperCase()} ${order.price.toFixed(state.config.market.priceDecimals)} — impulse, put back on cool or switch`,
     );
   }
-  for (const ticket of state.openHolds) ticket.parked = true;
+  for (const ticket of state.openHolds) {
+    const live = state.orders.some(
+      (o) => isHoldOrder(o) && o.side === ticket.side && sameRung(o.price, ticket.price, state.factor),
+    );
+    if (live) ticket.parked = false;
+  }
 }
 
 /** Up leg pulls the ladder. A down leg keeps the live ±1 when the sleeve still has room. */
@@ -3216,6 +3335,7 @@ function runArmedCycle(state: EngineState) {
   if (isAccumulate(state)) keepOnePerSide(state);
   if (isAccumulate(state)) cleanPackExtras(state);
   if (state.impulse === "none") settleWorking(state);
+  foldCloseCrossed(state);
 }
 
 export function step(state: EngineState, input: StepInput): EngineState {

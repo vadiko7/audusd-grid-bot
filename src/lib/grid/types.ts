@@ -39,6 +39,8 @@ export type OpenHold = {
   triedAt?: number;
   /** Bot cancelled it on an impulse. Cool, switch, or a pending expiry puts the size back. */
   parked?: boolean;
+  /** Was 5 or more levels from the mark. Stays on the book until the mark is within 2 levels. */
+  leave?: boolean;
 };
 
 export type Position = {

@@ -1712,7 +1712,7 @@ describe("SPCX accumulate", () => {
     assert.ok(buy!.qty > fresh + 0.2);
   });
 
-  it("a cancelled bunch is placed back when price never reaches it", () => {
+  it("a bunch 5 levels out is not canceled until the mark is within 2", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 8000 });
     s.lastFillPrice = 140;
     s.lastFillAt = 1;
@@ -1738,13 +1738,13 @@ describe("SPCX accumulate", () => {
       });
     step(s, { now: 10_000, mark: 143.5, live: live(143.5, [parkedBuy]) });
     assert.equal(s.impulse, "buy");
-    assert.ok(!s.orders.some((o) => o.id === "deep-buy"), "an up impulse parks the old buy");
-    assert.ok(s.openHolds.some((t) => t.parked && Math.abs(t.price - 130) < 1e-6));
+    assert.ok(s.orders.some((o) => o.id === "deep-buy"), "130 is about 20 levels under 143.5, so the buy stays");
+    assert.ok(!s.actions.some((a) => a.type === "cancel" && a.orderId === "deep-buy"));
     step(s, { now: 12_000, mark: 142.4, live: live(142.4, [parkedBuy]) });
     assert.equal(s.impulse, "none");
     assert.ok(
-      s.orders.some((o) => o.side === "buy" && Math.abs(o.price - 130) < 1e-6),
-      "the rally never traded 130, and 142 is not within one level, so the buy comes back",
+      s.orders.some((o) => o.id === "deep-buy" && Math.abs(o.price - 130) < 1e-6),
+      "the rally never traded 130, and the mark is still far, so it is not moved",
     );
     const sell = s.orders.find((o) => o.holdUntilFill && o.side === "sell");
     assert.ok(sell && Math.abs(sell.price - 142.4) < 0.05, "the cool still places its sell");

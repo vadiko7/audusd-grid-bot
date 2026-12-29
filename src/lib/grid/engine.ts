@@ -856,12 +856,28 @@ function rememberSoldRung(state: EngineState, price: number) {
   ].slice(-48);
 }
 
+/** Full levels the leg actually cleared. 3.67 → 3. The fraction is not a bunch. */
+function levelsPassed(origin: number, extreme: number, factor: number): number {
+  if (!(origin > 0) || !(extreme > 0) || !(factor > 1)) return 0;
+  const steps = stepsAway(origin, extreme, factor);
+  return Math.floor(steps + 0.02);
+}
+
+function legPrice(origin: number, levels: number, up: boolean, factor: number, decimals: number): number {
+  const steps = Math.max(0, levels);
+  const scaled = up ? origin * factor ** steps : origin / factor ** steps;
+  return roundPrice(scaled, decimals);
+}
+
 /** The ±1 buy. One level under the mark when the old bid was traded through or is more than two levels down. */
 function liveBuyTarget(state: EngineState, start: number): number {
   const m = state.config.market;
   if (!(state.mark > 0)) return start;
   const under = downLevel(state.mark, state.factor, m.priceDecimals);
-  if (!(start > 0) || start >= state.mark) return under;
+  if (!(start > 0) || start >= state.mark) {
+    if (start > 0 && stepsAway(start, state.mark, state.factor) <= 1.05) return start;
+    return under;
+  }
   if (!buyTooDeep(state, start)) return start;
   const resting = state.orders.find(
     (o) =>
@@ -878,7 +894,6 @@ function liveBuyTarget(state: EngineState, start: number): number {
 function liveSellTarget(state: EngineState, start: number): number {
   const m = state.config.market;
   let px = start;
-  // Walk up only while this sell is still under the mark. One target once it is above.
   for (let i = 0; i < 8; i++) {
     if (!(state.mark > 0) || px > state.mark) break;
     if (stepsAway(px, state.mark, state.factor) <= 0.25) break;
@@ -910,7 +925,7 @@ function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungO
     if (!bunch && !isMineOrder(o)) return false;
     if (sameRung(o.price, target, state.factor)) return true;
     if (opts?.rungOnly) return false;
-    if (stepsAway(o.price, target, state.factor) < 1 - 1e-9) return true;
+    if (stepsAway(o.price, target, state.factor) <= 1.05) return true;
     if (bunch) return false;
     return isAccumulate(state) && inProximity(o.price, target, prox);
   });
@@ -1294,7 +1309,7 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
   const freshBunch =
     opts.holdUntilFill === true &&
     /impulse-cool bunch|impulse-switch bunch|restore unreached|cap-relief|one lvl bunch|recuperate|spacing sum bunch/.test(why);
-  if (isAccumulate(state) && !freshBunch && !opts.escapeCap && fillAnchor(state)) {
+  if (isAccumulate(state) && !freshBunch && why !== "restore ±1" && !opts.escapeCap && fillAnchor(state)) {
     const allowed = accumulateTargets(state);
     const onTarget = allowed.some((t) => t.side === side && sameRung(t.price, price, state.factor));
     if (!onTarget) {
@@ -1688,7 +1703,10 @@ function cleanInvalid(state: EngineState) {
         continue;
       }
       const onTarget = allowed.some((t) => t.side === order.side && sameRung(t.price, order.price, state.factor));
-      if (onTarget || isHoldOrder(order) || isPlusPackOrder(state, order)) {
+      const withinLevel =
+        !isHoldOrder(order) &&
+        allowed.some((t) => t.side === order.side && stepsAway(t.price, order.price, state.factor) <= 0.15);
+      if (onTarget || withinLevel || isHoldOrder(order) || isPlusPackOrder(state, order)) {
         keep.push(order);
         continue;
       }
@@ -2060,8 +2078,6 @@ export function maintainPair(state: EngineState, why: string) {
     }
   }
   if (isAccumulate(state)) {
-    const m = state.config.market;
-    const levels = validLevels(state);
     syncPlusPack(state);
     const packOpen = state.plusPack != null && state.plusPack.bought && state.plusPack.sold >= 1 && state.plusPack.sold < state.plusPack.tickets;
     if (state.plusPack && state.plusPack.filled < 0.5 && !packOpen) {
@@ -2070,6 +2086,7 @@ export function maintainPair(state: EngineState, why: string) {
       if (!ticketLive && !bunchLive) releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
     }
     if (state.impulse === "buy") return;
+    const levels = validLevels(state);
     const buyPx = liveBuyTarget(state, levels.buy);
     const sellPx = liveSellTarget(state, levels.sell);
     const needSell = !isFlat(state) && state.position.size > 0 && !hasNear(state, sellPx, "sell");
@@ -2670,6 +2687,7 @@ function armOppositeAfterCool(state: EngineState) {
 }
 
 function noteCoolAnchor(state: EngineState) {
+  if (state.lastFillPrice && state.lastFillPrice > 0) return;
   const px = roundPrice(state.mark, state.config.market.priceDecimals);
   if (!(px > 0)) return;
   state.lastFillPrice = px;
@@ -2839,6 +2857,35 @@ function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: numbe
   }
 }
 
+function restoreCooledPair(state: EngineState, origin: number | null, passed: number, upLeg: boolean): void {
+  if (!(origin != null && origin > 0) || passed < 1) return;
+  const m = state.config.market;
+  const anchor = legPrice(origin, passed, upLeg, state.factor, m.priceDecimals);
+  state.lastFillPrice = anchor;
+  state.lastFillAt = state.now;
+  const buyAt = downLevel(anchor, state.factor, m.priceDecimals);
+  const sellAt = upLevel(anchor, state.factor, m.priceDecimals);
+  for (const order of [...state.orders]) {
+    if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
+    const keep =
+      (order.side === "buy" && sameRung(order.price, buyAt, state.factor)) ||
+      (order.side === "sell" && sameRung(order.price, sellAt, state.factor));
+    if (keep) continue;
+    dropOrder(state, order, "±1 restore");
+    state.orders = state.orders.filter((o) => o.id !== order.id);
+  }
+  if (buyAt < state.mark && !hasNear(state, buyAt, "buy")) {
+    placeLimit(state, "buy", buyAt, "restore ±1", { allowStackedHold: true, allowImpulse: true });
+  }
+  if (sellAt > state.mark && !hasNear(state, sellAt, "sell")) {
+    placeLimit(state, "sell", sellAt, "restore ±1", {
+      reduceOnly: state.position.size > 0,
+      allowStackedHold: true,
+      allowImpulse: true,
+    });
+  }
+}
+
 function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch"): void {
   const saved = snapshotHolds(state);
   const end = state.mark;
@@ -2871,7 +2918,17 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     pushLog(state, "impulse", `${tag} buy bunch skipped — total full`);
     return;
   }
-  const usd = acc && side === "sell" ? sellTicketUsd(state, fresh) : state.config.orderNotional;
+  const origin = state.impulseLegOrigin ?? state.campaignOrigin;
+  const extreme = state.impulseTurn != null && state.impulseTurn > 0 ? state.impulseTurn : state.mark;
+  const upLeg = origin != null && origin > 0 && extreme > origin;
+  const passed = origin != null && origin > 0 ? levelsPassed(origin, extreme, state.factor) : 1;
+  const tickets = Math.max(0, passed);
+  if (tickets < 1) {
+    giveBack();
+    pushLog(state, "impulse", `${tag} bunch skipped — no full level passed`);
+    return;
+  }
+  const usd = tickets * state.config.orderNotional;
   const freshQty = liftQtyToMins(state, baseQty(fresh, usd, m.sizeDecimals), fresh);
   const merged = mergeNearBunch(state, side, fresh, freshQty);
   let price = merged.price;
@@ -2884,8 +2941,8 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   else qty = roundQty(qty, m.sizeDecimals);
   if (!(qty > 0) || !meetsExchangeMins(state, qty, price)) {
     giveBack();
-    noteCoolAnchor(state);
-    pushLog(state, "impulse", `${tag} bunch skipped — below min, anchor follows the mark`);
+    restoreCooledPair(state, origin, passed, upLeg);
+    pushLog(state, "impulse", `${tag} bunch skipped — below min`);
     return;
   }
   const existing = state.orders.find(
@@ -2923,9 +2980,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     return;
   }
   putBackUnreached(state, saved, end, side);
-  state.lastFillPrice = price;
-  state.lastFillSide = side;
-  state.lastFillAt = state.now;
+  restoreCooledPair(state, origin, passed, upLeg);
   state.campaignBunched = true;
   if (acc) ratchetHighest(state, price, `${tag} bunch placed`);
   const where = merged.ranPast
@@ -3076,12 +3131,13 @@ function settleWorking(state: EngineState) {
   const sellPx = liveSellTarget(state, levels.sell);
   const buyPx = liveBuyTarget(state, levels.buy);
   // A leftover is the ±1 that did not fill. A bunch stays.
+  const nearTarget = (side: Side, px: number) =>
+    stepsAway(px, side === "sell" ? sellPx : buyPx, state.factor) <= 0.15;
   const leftover = (o: GridOrder) =>
     isMineOrder(o) &&
     !isHoldOrder(o) &&
     !isPlusPackOrder(state, o) &&
-    !(o.side === "sell" && sameRung(o.price, sellPx, state.factor)) &&
-    !(o.side === "buy" && sameRung(o.price, buyPx, state.factor));
+    !nearTarget(o.side, o.price);
   const stale = state.orders.filter(leftover);
   if (stale.length) {
     for (const order of stale) {
@@ -3096,10 +3152,10 @@ function settleWorking(state: EngineState) {
   const needSell =
     !isFlat(state) &&
     state.position.size > 0 &&
-    !state.orders.some((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === "sell" && sameRung(o.price, sellPx, state.factor));
+    !state.orders.some((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === "sell" && nearTarget("sell", o.price));
   const needBuy =
     underTotalCap(state) &&
-    !state.orders.some((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === "buy" && sameRung(o.price, buyPx, state.factor));
+    !state.orders.some((o) => isMineOrder(o) && !isHoldOrder(o) && o.side === "buy" && nearTarget("buy", o.price));
   if (needSell) placeLimit(state, "sell", sellPx, "settle ±1", { reduceOnly: true, allowStackedHold: true });
   if (needBuy) placeLimit(state, "buy", buyPx, "settle ±1", { allowStackedHold: true });
 }

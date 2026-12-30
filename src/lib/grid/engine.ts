@@ -120,6 +120,8 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     impulseSwitched: false,
     impulseTurn: null,
     impulseLegOrigin: null,
+    legGridFill: null,
+    lastBunchPrice: null,
     impulseOrigin: null,
     impulseExtreme: null,
     campaignOrigin: null,
@@ -465,9 +467,15 @@ function applyFill(state: EngineState, fill: Fill) {
     }
   }
   state.orders = state.orders.filter((o) => o.id !== fill.orderId);
-  state.lastFillPrice = fill.price;
-  state.lastFillSide = fill.side;
-  state.lastFillAt = fill.ts;
+  // A bunch is not a grid fill. The ±1 stays on the full levels from the cool.
+  if (!order || !isHoldOrder(order)) {
+    state.lastFillPrice = fill.price;
+    state.lastFillSide = fill.side;
+    state.lastFillAt = fill.ts;
+    noteLegKeptFill(state, order, fill.side, fill.price);
+  } else {
+    noteBunchFilled(state, fill.price);
+  }
   if (isAccumulate(state)) ratchetHighest(state, fill.price, "fill");
   noteRealBuy(state, fill, order ? isHoldOrder(order) : false);
   applyBuyLot(state, fill.side, fill.price, fill.qty);
@@ -656,14 +664,26 @@ function ingestLive(state: EngineState, live: LiveAccount) {
   }
   if (state.fillsThisCycle.length) {
     const moved = Math.abs(nextSize - prevSize);
-    const latest = state.fillsThisCycle.reduce((a, b) =>
-      Math.abs(a.qty - moved) <= Math.abs(b.qty - moved) ? a : b,
-    );
-    state.lastFillPrice = latest.price;
-    state.lastFillSide = latest.side;
-    state.lastFillAt = latest.ts;
-    if (isAccumulate(state)) ratchetHighest(state, latest.price, "fill");
+    const gridFills = state.fillsThisCycle.filter((f) => {
+      const src = tracked.find((o) => o.id === f.orderId);
+      if (src && isHoldOrder(src)) return false;
+      const rec = state.orderLog.find((r) => r.exchangeId === f.orderId || r.id === f.orderId);
+      return !rec || !/impulse-cool bunch|impulse-switch bunch|restore unreached|recuperate|one lvl bunch|cap-relief|spacing sum bunch|sum crossed bunch/.test(rec.why);
+    });
+    if (gridFills.length) {
+      const latest = gridFills.reduce((a, b) =>
+        Math.abs(a.qty - moved) <= Math.abs(b.qty - moved) ? a : b,
+      );
+      state.lastFillPrice = latest.price;
+      state.lastFillSide = latest.side;
+      state.lastFillAt = latest.ts;
+      const src = tracked.find((o) => o.id === latest.orderId);
+      noteLegKeptFill(state, src, latest.side, latest.price);
+      if (isAccumulate(state)) ratchetHighest(state, latest.price, "fill");
+    }
     for (const fill of state.fillsThisCycle) {
+      const src = tracked.find((o) => o.id === fill.orderId);
+      if (src && isHoldOrder(src)) noteBunchFilled(state, fill.price);
       pushLog(state, "fill", `fill ${fill.side.toUpperCase()} ${fill.price.toFixed(5)} × ${fill.qty.toFixed(1)}`, {
         side: fill.side,
         price: fill.price,
@@ -1209,6 +1229,7 @@ function closeOrderRecord(
   order: GridOrder,
   status: "filled" | "canceled",
   pnl?: number | null,
+  quiet?: boolean,
 ) {
   const rec = orderRecordOf(state, order);
   if (!rec) return;
@@ -1221,6 +1242,13 @@ function closeOrderRecord(
     rec.impulsePct = Number(Math.max(rec.impulsePct, pct).toFixed(3));
   }
   if (status === "filled") rec.pnl = pnl ?? null;
+  // The other half of a ±1 is pulled because its pair filled. That cancel is expected.
+  // Drop the row so the history only keeps cancels that were not a fill's other half.
+  if (status === "canceled" && quiet) {
+    state.orderLog = state.orderLog.filter((r) => r.id !== rec.id);
+    pushOrderEvent(state, rec, "drop");
+    return;
+  }
   pushOrderEvent(state, rec, status);
 }
 
@@ -1587,7 +1615,7 @@ function dropOrder(state: EngineState, order: GridOrder, why: string) {
     "clean",
     `clean ${order.side.toUpperCase()} ${order.price.toFixed(m.priceDecimals)} — ${why}`,
   );
-  closeOrderRecord(state, order, "canceled");
+  closeOrderRecord(state, order, "canceled", null, why === "±1 leftover — other side filled");
 }
 
 function accumulateTargets(state: EngineState): { side: Side; price: number }[] {
@@ -2090,7 +2118,7 @@ export function maintainPair(state: EngineState, why: string) {
       const bunchLive = state.orders.some((o) => isMineOrder(o) && isHoldOrder(o));
       if (!ticketLive && !bunchLive) releasePlusPack(state, "plus-pack off — nothing on the book, back to ±1");
     }
-    if (state.impulse === "buy") return;
+    if (state.impulse === "buy" || state.impulse === "sell") return;
     const levels = validLevels(state);
     const buyPx = liveBuyTarget(state, levels.buy);
     const sellPx = liveSellTarget(state, levels.sell);
@@ -2115,6 +2143,10 @@ export function maintainPair(state: EngineState, why: string) {
 }
 
 function postFillMissed(state: EngineState, fill: Fill) {
+  const filled = state.orderLog.find((r) => r.exchangeId === fill.orderId || r.id === fill.orderId);
+  if (filled && /impulse-cool bunch|impulse-switch bunch|restore unreached|recuperate|one lvl bunch|cap-relief|spacing sum bunch|sum crossed bunch/.test(filled.why)) {
+    return;
+  }
   const m = state.config.market;
   const { sell: up0, buy: down } = levelsFromAnchor(fill.price, m, state.factor);
   const up = liveSellTarget(state, up0);
@@ -2133,7 +2165,7 @@ function postFillMissed(state: EngineState, fill: Fill) {
     }
   }
   if (isAccumulate(state)) {
-    if (state.impulse === "buy") return;
+    if (state.impulse !== "none") return;
     if (!isFlat(state) && !hasNear(state, up, "sell")) {
       placeLimit(state, "sell", up, "post-fill +1", { reduceOnly: true, allowStackedHold: true });
     }
@@ -2339,7 +2371,8 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseSwitched = true;
       state.impulseCooledFrom = finished === "buy" || finished === "sell" ? finished : null;
       state.impulseAnchor = state.mark;
-      state.impulseLegOrigin = state.impulseOrigin ?? state.campaignOrigin;
+      state.impulseLegOrigin = countLegOrigin(state, "switch");
+      state.legGridFill = null;
       state.impulseTurn = turn;
       state.impulseArmNext = null;
       rememberCampaign(state, switchTo, turn > 0 ? turn : state.mark, state.mark);
@@ -2365,7 +2398,8 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseJustCooled = true;
       state.impulseCooledFrom = state.impulse;
       state.impulseAnchor = state.mark;
-      state.impulseLegOrigin = state.impulseOrigin ?? state.campaignOrigin;
+      state.impulseLegOrigin = countLegOrigin(state, "cool");
+      state.legGridFill = null;
       state.impulseTurn = state.impulseExtreme;
       state.impulseArmNext = null;
       resetStall(state);
@@ -2378,6 +2412,7 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseExtreme = state.mark;
       state.impulseArmNext = null;
       state.impulseTurn = null;
+      state.legGridFill = null;
       seedStall(state);
       const startPx = (state.campaignOrigin ?? measuredFrom).toFixed(state.config.market.priceDecimals);
       pushLog(
@@ -2864,32 +2899,149 @@ function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: numbe
   }
 }
 
-function restoreCooledPair(state: EngineState, origin: number | null, passed: number, upLeg: boolean): void {
-  if (!(origin != null && origin > 0) || passed < 1) return;
+/** The side a live impulse keeps. A finished leg (no impulse) puts both sides back. */
+function wantedGridSide(state: EngineState, side: Side): boolean {
+  if (state.impulse === "buy") return side === "buy";
+  if (state.impulse === "sell") return side === "sell";
+  return true;
+}
+
+function restorePairAround(state: EngineState, anchor: number): void {
   const m = state.config.market;
-  const anchor = legPrice(origin, passed, upLeg, state.factor, m.priceDecimals);
-  state.lastFillPrice = anchor;
+  const px = roundPrice(anchor, m.priceDecimals);
+  if (!(px > 0)) return;
+  state.lastFillPrice = px;
   state.lastFillAt = state.now;
-  const buyAt = downLevel(anchor, state.factor, m.priceDecimals);
-  const sellAt = upLevel(anchor, state.factor, m.priceDecimals);
+  const buyAt = downLevel(px, state.factor, m.priceDecimals);
+  const sellAt = upLevel(px, state.factor, m.priceDecimals);
+  const keepBuy = wantedGridSide(state, "buy") && buyAt < state.mark - 1e-12;
+  const keepSell = wantedGridSide(state, "sell") && sellAt > state.mark + 1e-12;
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
     const keep =
-      (order.side === "buy" && sameRung(order.price, buyAt, state.factor)) ||
-      (order.side === "sell" && sameRung(order.price, sellAt, state.factor));
+      (keepBuy && order.side === "buy" && sameRung(order.price, buyAt, state.factor)) ||
+      (keepSell && order.side === "sell" && sameRung(order.price, sellAt, state.factor));
     if (keep) continue;
     dropOrder(state, order, "±1 restore");
     state.orders = state.orders.filter((o) => o.id !== order.id);
   }
-  if (buyAt < state.mark && !hasNear(state, buyAt, "buy")) {
+  if (keepBuy && !hasNear(state, buyAt, "buy")) {
     placeLimit(state, "buy", buyAt, "restore ±1", { allowStackedHold: true, allowImpulse: true });
   }
-  if (sellAt > state.mark && !hasNear(state, sellAt, "sell")) {
+  if (keepSell && !hasNear(state, sellAt, "sell")) {
     placeLimit(state, "sell", sellAt, "restore ±1", {
       reduceOnly: state.position.size > 0,
       allowStackedHold: true,
       allowImpulse: true,
     });
+  }
+}
+
+function restoreCooledPair(state: EngineState, origin: number | null, passed: number, upLeg: boolean): void {
+  if (!(origin != null && origin > 0) || passed < 1) return;
+  const anchor = legPrice(origin, passed, upLeg, state.factor, state.config.market.priceDecimals);
+  restorePairAround(state, anchor);
+}
+
+function unfilledBunchOrigin(state: EngineState): number | null {
+  const last = fillAnchor(state) ?? 0;
+  const extreme = state.impulseExtreme ?? state.mark;
+  if (!(extreme > 0)) return null;
+  const seen: { side: Side; price: number }[] = [];
+  for (const ticket of state.openHolds) {
+    if (ticket.price > 0) seen.push({ side: ticket.side, price: ticket.price });
+  }
+  for (const order of state.orders) {
+    if (!isMineOrder(order) || !isHoldOrder(order) || order.impulseProbe) continue;
+    if (seen.some((s) => s.side === order.side && sameRung(s.price, order.price, state.factor))) continue;
+    seen.push({ side: order.side, price: order.price });
+  }
+  let best: number | null = null;
+  let bestSteps = Number.POSITIVE_INFINITY;
+  for (const hit of seen) {
+    if (tradedThroughOrder(hit.side, hit.price, state.impulseOrigin, extreme, state.mark)) continue;
+    const lo = Math.min(last > 0 ? last : hit.price, extreme);
+    const hi = Math.max(last > 0 ? last : hit.price, extreme);
+    if (hit.price < lo - 1e-9 || hit.price > hi + 1e-9) continue;
+    const steps = stepsAway(hit.price, extreme, state.factor);
+    if (steps < bestSteps) {
+      bestSteps = steps;
+      best = hit.price;
+    }
+  }
+  return best;
+}
+
+/** The ±1 kept on this leg, if it filled. A bunch fill does not move the count. */
+function noteLegKeptFill(state: EngineState, order: GridOrder | undefined, side: Side, price: number): void {
+  if (!order || isHoldOrder(order) || isPlusPackOrder(state, order) || !(price > 0)) return;
+  const keep = state.impulse === "buy" ? "buy" : state.impulse === "sell" ? "sell" : null;
+  if (keep === side) state.legGridFill = price;
+}
+
+function noteBunchFilled(state: EngineState, price: number): void {
+  if (!(state.lastBunchPrice != null && state.lastBunchPrice > 0) || !(price > 0)) return;
+  if (sameRung(price, state.lastBunchPrice, state.factor)) state.lastBunchPrice = null;
+}
+
+/** The last impulse bunch still open. A restart reads it from the order log. */
+function lastPlacedBunch(state: EngineState): number | null {
+  if (state.lastBunchPrice != null && state.lastBunchPrice > 0) return state.lastBunchPrice;
+  let best: { price: number; at: number } | null = null;
+  for (const row of state.orderLog) {
+    if (row.status !== "open" || !(row.price > 0)) continue;
+    if (!/impulse-cool bunch|impulse-switch bunch/.test(row.why)) continue;
+    if (!best || row.placedAt >= best.at) best = { price: row.price, at: row.placedAt };
+  }
+  return best ? best.price : null;
+}
+
+/** Bunch size starts at the ±1 that filled on this leg, else the last unfilled bunch, else the last fill. */
+function countLegOrigin(state: EngineState, _mode: "cool" | "switch"): number | null {
+  if (state.legGridFill != null && state.legGridFill > 0) return state.legGridFill;
+  const bunch = lastPlacedBunch(state);
+  if (bunch != null) return bunch;
+  return fillAnchor(state) ?? state.impulseOrigin ?? state.campaignOrigin;
+}
+
+/** Where the ±1 goes back. No full level: the last fill. A full level: the integer level the leg cleared. */
+function impulseRestoreAnchor(
+  state: EngineState,
+  origin: number | null,
+  passed: number,
+  upLeg: boolean,
+  tickets: number,
+): number | null {
+  if (tickets < 1) {
+    const fill = fillAnchor(state);
+    if (fill != null && fill > 0) return fill;
+    return origin != null && origin > 0 ? origin : null;
+  }
+  if (!(origin != null && origin > 0)) return null;
+  return legPrice(origin, passed, upLeg, state.factor, state.config.market.priceDecimals);
+}
+
+function dropLeftoverGrid(state: EngineState, anchor: number | null): void {
+  const m = state.config.market;
+  const px = anchor != null ? roundPrice(anchor, m.priceDecimals) : 0;
+  const buyAt = px > 0 ? downLevel(px, state.factor, m.priceDecimals) : 0;
+  const sellAt = px > 0 ? upLevel(px, state.factor, m.priceDecimals) : 0;
+  for (const order of [...state.orders]) {
+    if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
+    const keep =
+      (wantedGridSide(state, "buy") &&
+        buyAt > 0 &&
+        order.side === "buy" &&
+        buyAt < state.mark - 1e-12 &&
+        sameRung(order.price, buyAt, state.factor)) ||
+      (wantedGridSide(state, "sell") &&
+        sellAt > 0 &&
+        order.side === "sell" &&
+        sellAt > state.mark + 1e-12 &&
+        sameRung(order.price, sellAt, state.factor));
+    if (keep) continue;
+    dropOrder(state, order, "impulse end — leftover ±1");
+    state.orders = state.orders.filter((o) => o.id !== order.id);
   }
 }
 
@@ -2900,19 +3052,32 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   const m = state.config.market;
   const why = tag === "cool" ? "cool replace" : "switch replace";
   const fresh = restOffCross(state, side);
+  const origin = state.impulseLegOrigin ?? state.campaignOrigin;
+  const endPx = state.mark > 0 ? state.mark : 0;
+  const upLeg = origin != null && origin > 0 && endPx > origin;
+  const passed = origin != null && origin > 0 && endPx > 0 ? levelsPassed(origin, endPx, state.factor) : 1;
+  const tickets = Math.max(0, passed);
+  const gridAnchor = impulseRestoreAnchor(state, origin, passed, upLeg, tickets);
+  // The unfilled kept ±1 comes off, unless it is already the ±1 this end puts back.
+  dropLeftoverGrid(state, gridAnchor);
   const giveBack = () => {
     dropOtherBotOrders(state, why, undefined, side);
     putBackUnreached(state, saved, end, side);
   };
+  const putGridBack = () => {
+    if (gridAnchor != null && gridAnchor > 0) restorePairAround(state, gridAnchor);
+  };
   if (isFlat(state) && side !== (m.prefer === "long" ? "buy" : "sell")) {
     giveBack();
     noteCoolAnchor(state);
+    putGridBack();
     pushLog(state, "impulse", `${tag} skip ${side} — flat, prefer ${m.prefer}`);
     return;
   }
   if (acc && side === "sell" && (isFlat(state) || state.position.size <= 0)) {
     giveBack();
     noteCoolAnchor(state);
+    putGridBack();
     pushLog(state, "impulse", `${tag} sell skipped — no shorts`);
     return;
   }
@@ -2922,17 +3087,14 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
       (t) => !t.parked || !state.orders.some((o) => o.side === t.side && sameRung(o.price, t.price, state.factor)),
     );
     noteCoolAnchor(state);
+    putGridBack();
     pushLog(state, "impulse", `${tag} buy bunch skipped — total full`);
     return;
   }
-  const origin = state.impulseLegOrigin ?? state.campaignOrigin;
-  const extreme = state.impulseTurn != null && state.impulseTurn > 0 ? state.impulseTurn : state.mark;
-  const upLeg = origin != null && origin > 0 && extreme > origin;
-  const passed = origin != null && origin > 0 ? levelsPassed(origin, extreme, state.factor) : 1;
-  const tickets = Math.max(0, passed);
   if (tickets < 1) {
-    giveBack();
-    pushLog(state, "impulse", `${tag} bunch skipped — no full level passed`);
+    // Do not cancel the bunch and do not cancel a ±1 that is already on its rung.
+    putGridBack();
+    pushLog(state, "impulse", `${tag} did not move a full level — restore ±1, no bunch`);
     return;
   }
   const usd = tickets * state.config.orderNotional;
@@ -2960,6 +3122,8 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     if (ticket) ticket.parked = false;
     dropOtherBotOrders(state, why, existing, side);
     putBackUnreached(state, saved, end, side);
+    putGridBack();
+    state.lastBunchPrice = existing.price;
     state.campaignBunched = true;
     pushLog(
       state,
@@ -2983,11 +3147,13 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   ) {
     putBackUnreached(state, saved, end, side);
     noteCoolAnchor(state);
+    putGridBack();
     pushLog(state, "impulse", `${tag} bunch not placed — anchor follows the mark`);
     return;
   }
   putBackUnreached(state, saved, end, side);
   restoreCooledPair(state, origin, passed, upLeg);
+  state.lastBunchPrice = price;
   state.campaignBunched = true;
   if (acc) ratchetHighest(state, price, `${tag} bunch placed`);
   const where = merged.ranPast
@@ -3167,37 +3333,27 @@ function parkLiveHolds(state: EngineState) {
   }
 }
 
-/** Up leg pulls the ladder. A down leg keeps the live ±1 when the sleeve still has room. */
+/** Up-leg keeps the buy under the mark. Down-leg keeps the sell above it. The other ±1 comes off. */
 function clearKnife(state: EngineState) {
-  if (state.impulse === "none") return;
-  if (state.impulse === "sell") {
-    const levels = fillAnchor(state) ? validLevels(state) : null;
-    for (const order of [...state.orders]) {
-      if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
-      if (order.side === "buy" && !underTotalCap(state)) {
-        suppressPendingPlace(state, order);
-        dropOrder(state, order, "impulse — total full");
-        state.orders = state.orders.filter((o) => o.id !== order.id);
-        continue;
-      }
-      if (levels) {
-        const live =
-          (order.side === "buy" && sameRung(order.price, liveBuyTarget(state, levels.buy), state.factor)) ||
-          (order.side === "sell" && sameRung(order.price, liveSellTarget(state, levels.sell), state.factor));
-        if (live) continue;
-      }
-      suppressPendingPlace(state, order);
-      dropOrder(state, order, "impulse — off the knife");
-      state.orders = state.orders.filter((o) => o.id !== order.id);
-    }
-    return;
-  }
+  if (state.impulse !== "buy" && state.impulse !== "sell") return;
+  const keepSide: Side = state.impulse === "buy" ? "buy" : "sell";
+  const keepers = state.orders.filter(
+    (o) =>
+      isMineOrder(o) &&
+      !isHoldOrder(o) &&
+      !isPlusPackOrder(state, o) &&
+      o.side === keepSide &&
+      (keepSide === "buy" ? o.price < state.mark - 1e-12 : o.price > state.mark + 1e-12),
+  );
+  keepers.sort((a, b) => Math.abs(a.price - state.mark) - Math.abs(b.price - state.mark));
+  const keep = keepers[0];
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || isHoldOrder(order)) continue;
     const packSellOnKnife = state.impulse === "buy" && order.side === "sell" && isPlusPackOrder(state, order);
     const packBuyOnLegUp =
       state.impulse === "buy" && order.side === "buy" && isPlusPackOrder(state, order) && !state.plusPack?.bought;
     if (isPlusPackOrder(state, order) && !packSellOnKnife && !packBuyOnLegUp) continue;
+    if (keep && order.id === keep.id) continue;
     suppressPendingPlace(state, order);
     dropOrder(state, order, "impulse — off the knife");
     state.orders = state.orders.filter((o) => o.id !== order.id);

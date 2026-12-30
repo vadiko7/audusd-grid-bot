@@ -90,7 +90,7 @@ export type OrderRecord = {
   pnl: number | null;
 };
 
-export type OrderEvent = OrderRecord & { event: "place" | "filled" | "canceled" | "update" };
+export type OrderEvent = OrderRecord & { event: "place" | "filled" | "canceled" | "update" | "drop" };
 
 export type LogEvent = {
   ts: number;
@@ -172,13 +172,17 @@ export type EngineState = {
   impulseStarted: boolean;
   /** This step flipped a hot leg. Place one bunch now; do not park it. */
   impulseSwitched: boolean;
-  /** Extreme of the leg that just cooled or switched. */
+  /** Extreme of the leg that just cooled or switched. Traded-through checks use this. Bunch size does not. */
   impulseTurn: number | null;
   /** Start of that same leg. A bunch outside this path was not reached. */
   impulseLegOrigin: number | null;
+  /** A ±1 that filled while this leg was open. The bunch is counted from here. */
+  legGridFill: number | null;
+  /** Last impulse bunch price, until that order fills. The next bunch is counted from here. */
+  lastBunchPrice: number | null;
   /** lastFill (or mark) when the current impulse started. */
   impulseOrigin: number | null;
-  /** Furthest mark in the impulse direction. Bunch size uses this, not the bounce. */
+  /** Furthest mark in the impulse direction. The stall clock uses this. Bunch size uses the end price. */
   impulseExtreme: number | null;
   /** First price of this direction. The one cool bunch is measured from here. */
   campaignOrigin: number | null;

@@ -116,6 +116,8 @@ type SavedSettings = {
       impulse?: string;
       impulseOrigin?: number;
       impulseExtreme?: number;
+      legGridFill?: number;
+      lastBunchPrice?: number;
       stallSince?: number;
       stallExtreme?: number;
       plusBuy?: number;
@@ -334,6 +336,8 @@ function saveSettings(book: {
     impulse: string;
     impulseOrigin: number | null;
     impulseExtreme: number | null;
+    legGridFill: number | null;
+    lastBunchPrice: number | null;
     stallSince: number | null;
     stallHigh: number | null;
     plusPack: { buyPrice: number; tickets: number; sellPrices: number[]; openedAt: number; bought: boolean; filled: number; sold: number } | null;
@@ -373,6 +377,8 @@ function saveSettings(book: {
     impulse: book.engine.impulse !== "none" ? book.engine.impulse : undefined,
     impulseOrigin: book.engine.impulseOrigin ?? undefined,
     impulseExtreme: book.engine.impulseExtreme ?? undefined,
+    legGridFill: book.engine.legGridFill ?? undefined,
+    lastBunchPrice: book.engine.lastBunchPrice ?? undefined,
     stallSince: book.engine.stallSince ?? undefined,
     stallExtreme: book.engine.stallHigh ?? book.engine.stallHeldExtreme ?? undefined,
     stallHeldMs: book.engine.stallHeldMs ?? undefined,
@@ -491,6 +497,10 @@ function makeBook(market: MarketProfile): Book {
   if (Number.isFinite(impulseOrigin) && impulseOrigin > 0) engine.impulseOrigin = impulseOrigin;
   const impulseExtreme = Number(savedM?.impulseExtreme);
   if (Number.isFinite(impulseExtreme) && impulseExtreme > 0) engine.impulseExtreme = impulseExtreme;
+  const legGridFill = Number(savedM?.legGridFill);
+  if (Number.isFinite(legGridFill) && legGridFill > 0) engine.legGridFill = legGridFill;
+  const lastBunchPrice = Number(savedM?.lastBunchPrice);
+  if (Number.isFinite(lastBunchPrice) && lastBunchPrice > 0) engine.lastBunchPrice = lastBunchPrice;
   const stallSince = Number(savedM?.stallSince);
   const stallExtreme = Number(savedM?.stallExtreme);
   if (Number.isFinite(stallSince) && stallSince > 0 && Number.isFinite(stallExtreme) && stallExtreme > 0) {
@@ -850,7 +860,7 @@ async function tick() {
         mark: book.mark,
         live: book.live,
       });
-        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked) saveSettings(book);
+        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked || book.engine.lastBunchPrice || book.engine.legGridFill) saveSettings(book);
     }
     for (const book of books) flushBlotter(book);
     flushOrderLog();
@@ -1004,7 +1014,12 @@ function appendSavedFill(ev: OrderEvent) {
 
 function applyHistoryEvent(ev: OrderEvent): boolean {
   if (!ev?.id || !ev.symbol) return false;
-  orderRows.set(historyKey(ev.symbol, ev.id, ev.placedAt), orderCells(ev));
+  const key = historyKey(ev.symbol, ev.id, ev.placedAt);
+  if (ev.event === "drop") {
+    orderRows.delete(key);
+    return true;
+  }
+  orderRows.set(key, orderCells(ev));
   return true;
 }
 
@@ -1197,7 +1212,13 @@ function flushOrderLog() {
   }
   if (!fresh.length) return;
   mkdirSync(path.dirname(ORDER_CSV_PATH), { recursive: true });
+  const kept: OrderEvent[] = [];
   for (const ev of fresh) {
+    if (ev.event === "drop") {
+      orderRows.delete(historyKey(ev.symbol, ev.id, ev.placedAt));
+      continue;
+    }
+    kept.push(ev);
     orderRows.set(historyKey(ev.symbol, ev.id, ev.placedAt), orderCells(ev));
     appendSavedFill(ev);
     if (ev.event === "place" || ev.event === "filled" || ev.event === "canceled") {
@@ -1206,11 +1227,24 @@ function flushOrderLog() {
       );
     }
   }
-  appendFileSync(
-    ORDER_JSONL_PATH,
-    fresh.map((ev) => JSON.stringify({ event: ev.event, ...ev, placedAt: new Date(ev.placedAt).toISOString() })).join("\n") + "\n",
-  );
-  writeOrderCsv();
+  if (fresh.length) {
+    appendFileSync(
+      ORDER_JSONL_PATH,
+      fresh
+        .map((ev) =>
+          ev.event === "drop"
+            ? JSON.stringify({
+                event: "drop",
+                id: ev.id,
+                symbol: ev.symbol,
+                placedAt: new Date(ev.placedAt).toISOString(),
+              })
+            : JSON.stringify({ event: ev.event, ...ev, placedAt: new Date(ev.placedAt).toISOString() }),
+        )
+        .join("\n") + "\n",
+    );
+  }
+  if (kept.length || fresh.some((ev) => ev.event === "drop")) writeOrderCsv();
 }
 
 function status() {
@@ -1507,7 +1541,7 @@ async function main() {
           setArmed(book.engine, true);
         }
         saveSettings(book);
-        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked) saveSettings(book);
+        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked || book.engine.lastBunchPrice || book.engine.legGridFill) saveSettings(book);
         for (const l of book.engine.logs.slice(-8)) {
           if (
             l.level === "gate" ||

@@ -473,8 +473,6 @@ function applyFill(state: EngineState, fill: Fill) {
     state.lastFillSide = fill.side;
     state.lastFillAt = fill.ts;
     noteLegKeptFill(state, order, fill.side, fill.price);
-  } else {
-    noteBunchFilled(state, fill.price);
   }
   if (isAccumulate(state)) ratchetHighest(state, fill.price, "fill");
   noteRealBuy(state, fill, order ? isHoldOrder(order) : false);
@@ -682,8 +680,6 @@ function ingestLive(state: EngineState, live: LiveAccount) {
       if (isAccumulate(state)) ratchetHighest(state, latest.price, "fill");
     }
     for (const fill of state.fillsThisCycle) {
-      const src = tracked.find((o) => o.id === fill.orderId);
-      if (src && isHoldOrder(src)) noteBunchFilled(state, fill.price);
       pushLog(state, "fill", `fill ${fill.side.toUpperCase()} ${fill.price.toFixed(5)} × ${fill.qty.toFixed(1)}`, {
         side: fill.side,
         price: fill.price,
@@ -2972,28 +2968,19 @@ function unfilledBunchOrigin(state: EngineState): number | null {
   return best;
 }
 
-/** The ±1 kept on this leg, if it filled. A bunch fill does not move the count. */
+/** The ±1 kept on this leg, if it filled. That fill replaces the stored level. A bunch fill does not. */
 function noteLegKeptFill(state: EngineState, order: GridOrder | undefined, side: Side, price: number): void {
   if (!order || isHoldOrder(order) || isPlusPackOrder(state, order) || !(price > 0)) return;
   const keep = state.impulse === "buy" ? "buy" : state.impulse === "sell" ? "sell" : null;
-  if (keep === side) state.legGridFill = price;
+  if (keep !== side) return;
+  state.legGridFill = price;
+  state.lastBunchPrice = price;
 }
 
-function noteBunchFilled(state: EngineState, price: number): void {
-  if (!(state.lastBunchPrice != null && state.lastBunchPrice > 0) || !(price > 0)) return;
-  if (sameRung(price, state.lastBunchPrice, state.factor)) state.lastBunchPrice = null;
-}
-
-/** The last impulse bunch still open. A restart reads it from the order log. */
+/** The integer level the next bunch is counted from. Not the bunch order, and not a bunch that filled. */
 function lastPlacedBunch(state: EngineState): number | null {
   if (state.lastBunchPrice != null && state.lastBunchPrice > 0) return state.lastBunchPrice;
-  let best: { price: number; at: number } | null = null;
-  for (const row of state.orderLog) {
-    if (row.status !== "open" || !(row.price > 0)) continue;
-    if (!/impulse-cool bunch|impulse-switch bunch/.test(row.why)) continue;
-    if (!best || row.placedAt >= best.at) best = { price: row.price, at: row.placedAt };
-  }
-  return best ? best.price : null;
+  return null;
 }
 
 /** Bunch size starts at the ±1 that filled on this leg, else the last unfilled bunch, else the last fill. */
@@ -3058,6 +3045,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   const passed = origin != null && origin > 0 && endPx > 0 ? levelsPassed(origin, endPx, state.factor) : 1;
   const tickets = Math.max(0, passed);
   const gridAnchor = impulseRestoreAnchor(state, origin, passed, upLeg, tickets);
+  if (tickets >= 1 && gridAnchor != null && gridAnchor > 0) state.lastBunchPrice = gridAnchor;
   // The unfilled kept ±1 comes off, unless it is already the ±1 this end puts back.
   dropLeftoverGrid(state, gridAnchor);
   const giveBack = () => {
@@ -3123,7 +3111,6 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     dropOtherBotOrders(state, why, existing, side);
     putBackUnreached(state, saved, end, side);
     putGridBack();
-    state.lastBunchPrice = existing.price;
     state.campaignBunched = true;
     pushLog(
       state,
@@ -3153,7 +3140,6 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   }
   putBackUnreached(state, saved, end, side);
   restoreCooledPair(state, origin, passed, upLeg);
-  state.lastBunchPrice = price;
   state.campaignBunched = true;
   if (acc) ratchetHighest(state, price, `${tag} bunch placed`);
   const where = merged.ranPast

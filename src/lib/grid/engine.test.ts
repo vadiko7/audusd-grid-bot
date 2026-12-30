@@ -2166,7 +2166,7 @@ describe("SPCX accumulate", () => {
     );
   });
 
-  it("counts to the end price, and the next leg starts at that unfilled bunch", () => {
+  it("counts to the end price, and the next leg starts at that integer level", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 20_000 });
     const origin = 140;
     s.lastFillPrice = origin;
@@ -2196,6 +2196,8 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs(bunch!.qty - four) < Math.abs(bunch!.qty - six));
     const level4 = roundPrice(origin * SPCX.defaultFactor ** 4, SPCX.priceDecimals);
     const level5 = upLevel(level4, SPCX.defaultFactor, SPCX.priceDecimals);
+    assert.ok(s.lastBunchPrice != null && Math.abs(s.lastBunchPrice - level4) < 0.02, `stored level is 4, not the bunch, got ${s.lastBunchPrice}`);
+    assert.ok(Math.abs(bunch!.price - level4) > 0.05, "the bunch order sits at the mark, not on the level");
     const fade = s.orders.find((o) => o.side === "sell" && !o.holdUntilFill);
     assert.ok(fade && Math.abs(fade.price - level5) < 0.05, `sell ±1 on level 5, got ${fade?.price} want ${level5}`);
     assert.equal(s.orders.filter((o) => o.side === "buy" && !o.holdUntilFill).length, 0, "the new down leg does not buy");
@@ -2206,15 +2208,94 @@ describe("SPCX accumulate", () => {
     step(s, { now: 40_000, mark: 136.5, live: live(136.5, s.orders.filter((o) => o.mine !== false)) });
     assert.equal(s.impulse, "none");
     assert.ok(
-      s.impulseLegOrigin != null && bunch && Math.abs(s.impulseLegOrigin - bunch.price) < 0.02,
-      `next count starts at the unfilled bunch, got ${s.impulseLegOrigin}`,
+      s.impulseLegOrigin != null && Math.abs(s.impulseLegOrigin - level4) < 0.02,
+      `next count starts at level 4, got ${s.impulseLegOrigin} want ${level4}`,
     );
     const next = s.orders.find((o) => o.holdUntilFill && o.side === "buy" && Math.abs(o.price - 136.5) < 0.05);
     assert.ok(next, "the down leg places its buy bunch at the end");
     const nine = baseQty(next!.price, 225, SPCX.sizeDecimals);
     const five = baseQty(next!.price, 125, SPCX.sizeDecimals);
-    assert.ok(Math.abs(next!.qty - nine) / nine < 0.15, `9 tickets from the bunch, got ${next?.qty} vs ${nine}`);
+    assert.ok(Math.abs(next!.qty - nine) / nine < 0.15, `9 tickets from level 4, got ${next?.qty} vs ${nine}`);
     assert.ok(Math.abs(next!.qty - nine) < Math.abs(next!.qty - five), "not counted from 140");
+  });
+
+  it("a filled bunch still counts from the integer level", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 20_000 });
+    const origin = 140;
+    s.lastFillPrice = origin;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 20, entry: 138 };
+    s.buyLots = [{ price: 138, qty: 20 }];
+    setArmed(s, true);
+    const live = (mark: number, orders: GridOrder[] = [], size = 20) =>
+      liveAccount({
+        equity: 20_000,
+        position: { size, entry: 138 },
+        positionNotional: size * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 144.25, live: live(144.25) });
+    step(s, { now: 20_000, mark: 142.96, live: live(142.96, s.orders.filter((o) => o.mine !== false)) });
+    const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "sell");
+    assert.ok(bunch);
+    const level4 = roundPrice(origin * SPCX.defaultFactor ** 4, SPCX.priceDecimals);
+    const kept = s.orders.filter((o) => o.id !== bunch!.id && o.mine !== false);
+    step(s, { now: 25_000, mark: 142.4, live: live(142.4, kept, 20 - bunch!.qty) });
+    assert.equal(s.impulse, "sell");
+    assert.ok(s.lastBunchPrice != null && Math.abs(s.lastBunchPrice - level4) < 0.02, `a bunch fill does not move the level, got ${s.lastBunchPrice}`);
+    const low = roundPrice(136.5 / SPCX.defaultFactor, SPCX.priceDecimals);
+    step(s, { now: 30_000, mark: low, live: live(low, s.orders.filter((o) => o.mine !== false), s.position.size) });
+    step(s, { now: 40_000, mark: 136.5, live: live(136.5, s.orders.filter((o) => o.mine !== false), s.position.size) });
+    assert.equal(s.impulse, "none");
+    assert.ok(
+      s.impulseLegOrigin != null && Math.abs(s.impulseLegOrigin - level4) < 0.02,
+      `still level 4 after the bunch filled, got ${s.impulseLegOrigin}`,
+    );
+    const next = s.orders.find((o) => o.holdUntilFill && o.side === "buy" && Math.abs(o.price - 136.5) < 0.05);
+    const nine = baseQty(next!.price, 225, SPCX.sizeDecimals);
+    assert.ok(next && Math.abs(next.qty - nine) / nine < 0.15, `9 tickets from level 4, got ${next?.qty}`);
+  });
+
+  it("a filled fade ±1 counts from that level", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 20_000 });
+    const origin = 140;
+    s.lastFillPrice = origin;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 20, entry: 138 };
+    s.buyLots = [{ price: 138, qty: 20 }];
+    setArmed(s, true);
+    const live = (mark: number, orders: GridOrder[] = [], size = 20) =>
+      liveAccount({
+        equity: 20_000,
+        position: { size, entry: 138 },
+        positionNotional: size * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 144.25, live: live(144.25) });
+    step(s, { now: 20_000, mark: 142.96, live: live(142.96, s.orders.filter((o) => o.mine !== false)) });
+    const level4 = roundPrice(origin * SPCX.defaultFactor ** 4, SPCX.priceDecimals);
+    const level5 = upLevel(level4, SPCX.defaultFactor, SPCX.priceDecimals);
+    const fade = s.orders.find((o) => o.side === "sell" && !o.holdUntilFill);
+    assert.ok(fade && Math.abs(fade.price - level5) < 0.05);
+    const kept = s.orders.filter((o) => o.id !== fade!.id && o.mine !== false);
+    step(s, { now: 25_000, mark: 142.4, live: live(142.4, kept, 20 - fade!.qty) });
+    assert.equal(s.impulse, "sell");
+    assert.ok(s.legGridFill != null && Math.abs(s.legGridFill - level5) < 0.02, `fade fill is level 5, got ${s.legGridFill}`);
+    const low = roundPrice(136.5 / SPCX.defaultFactor, SPCX.priceDecimals);
+    step(s, { now: 30_000, mark: low, live: live(low, s.orders.filter((o) => o.mine !== false), s.position.size) });
+    step(s, { now: 40_000, mark: 136.5, live: live(136.5, s.orders.filter((o) => o.mine !== false), s.position.size) });
+    assert.equal(s.impulse, "none");
+    assert.ok(
+      s.impulseLegOrigin != null && Math.abs(s.impulseLegOrigin - level5) < 0.02,
+      `count starts at level 5, got ${s.impulseLegOrigin} want ${level5}`,
+    );
+    const next = s.orders.find((o) => o.holdUntilFill && o.side === "buy" && Math.abs(o.price - 136.5) < 0.05);
+    const ten = baseQty(next!.price, 250, SPCX.sizeDecimals);
+    const nine = baseQty(next!.price, 225, SPCX.sizeDecimals);
+    assert.ok(next && Math.abs(next.qty - ten) / ten < 0.15, `about 10 tickets from level 5, got ${next?.qty} vs ${ten}`);
+    assert.ok(next && Math.abs(next.qty - ten) < Math.abs(next.qty - nine), "not the 9 from level 4");
   });
 
   it("a cool does not force a clip onto the bunch just because the sleeve is full", () => {

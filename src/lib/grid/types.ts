@@ -178,7 +178,7 @@ export type EngineState = {
   impulseLegOrigin: number | null;
   /** A ±1 that filled while this leg was open. The bunch is counted from here. */
   legGridFill: number | null;
-  /** Last impulse bunch price, until that order fills. The next bunch is counted from here. */
+  /** Where the next bunch is counted from. The integer level last cleared, or the fade ±1 if that filled. A bunch fill does not change it. */
   lastBunchPrice: number | null;
   /** lastFill (or mark) when the current impulse started. */
   impulseOrigin: number | null;

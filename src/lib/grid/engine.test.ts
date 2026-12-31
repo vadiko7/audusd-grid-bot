@@ -2219,6 +2219,45 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs(next!.qty - nine) < Math.abs(next!.qty - five), "not counted from 140");
   });
 
+  it("a short switch counts an unfilled bunch level as filled and restores only the missing ±1", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 20_000 });
+    const origin = 140;
+    s.lastFillPrice = origin;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 20, entry: 138 };
+    s.buyLots = [{ price: 138, qty: 20 }];
+    setArmed(s, true);
+    const live = (mark: number, orders: GridOrder[] = [], size = 20) =>
+      liveAccount({
+        equity: 20_000,
+        position: { size, entry: 138 },
+        positionNotional: size * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 144.25, live: live(144.25) });
+    step(s, { now: 20_000, mark: 142.96, live: live(142.96, s.orders.filter((o) => o.mine !== false)) });
+    const level4 = roundPrice(origin * SPCX.defaultFactor ** 4, SPCX.priceDecimals);
+    const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "sell");
+    assert.ok(bunch, "the first switch left an unfilled sell bunch");
+    step(s, { now: 30_000, mark: 141.2, live: live(141.2, s.orders.filter((o) => o.mine !== false)) });
+    assert.equal(s.impulse, "sell");
+    const back = 142.44;
+    step(s, { now: 40_000, mark: back, live: live(back, s.orders.filter((o) => o.mine !== false)) });
+    assert.equal(s.impulse, "buy", "the bounce switches before one full level from the bunch level");
+    assert.ok(
+      s.logs.some((l) => l.message.includes("unfilled bunch level counts as filled")),
+      "the open bunch level is counted as the fill",
+    );
+    assert.ok(s.lastFillPrice != null && Math.abs(s.lastFillPrice - level4) < 0.02, `level 4 counts as filled, got ${s.lastFillPrice}`);
+    assert.ok(!s.orders.some((o) => o.holdUntilFill && Math.abs(o.price - back) < 0.05), "no new bunch for a short switch");
+    assert.ok(s.orders.some((o) => o.holdUntilFill && o.side === "sell"), "the unfilled bunch stays");
+    const buyAt = downLevel(level4, SPCX.defaultFactor, SPCX.priceDecimals);
+    const restored = s.orders.find((o) => o.side === "buy" && !o.holdUntilFill);
+    assert.ok(restored && Math.abs(restored.price - buyAt) < 0.05, `missing buy is one level under the bunch level, got ${restored?.price} want ${buyAt}`);
+    assert.equal(s.orders.filter((o) => o.side === "sell" && !o.holdUntilFill).length, 0, "the new up leg does not keep a sell");
+  });
+
   it("a filled bunch still counts from the integer level", () => {
     const s = createInitialState({ market: SPCX, startingEquity: 20_000 });
     const origin = 140;

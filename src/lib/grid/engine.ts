@@ -885,37 +885,14 @@ function legPrice(origin: number, levels: number, up: boolean, factor: number, d
   return roundPrice(scaled, decimals);
 }
 
-/** The ±1 buy. One level under the mark when the old bid was traded through or is more than two levels down. */
-function liveBuyTarget(state: EngineState, start: number): number {
-  const m = state.config.market;
-  if (!(state.mark > 0)) return start;
-  const under = downLevel(state.mark, state.factor, m.priceDecimals);
-  if (!(start > 0) || start >= state.mark) {
-    if (start > 0 && stepsAway(start, state.mark, state.factor) <= 1.05) return start;
-    return under;
-  }
-  if (!buyTooDeep(state, start)) return start;
-  const resting = state.orders.find(
-    (o) =>
-      isMineOrder(o) &&
-      o.side === "buy" &&
-      !isHoldOrder(o) &&
-      !isPlusPackOrder(state, o) &&
-      o.price < state.mark &&
-      stepsAway(o.price, state.mark, state.factor) <= 1.25,
-  );
-  if (resting) return resting.price;
-  return downLevel(state.mark, state.factor, state.config.market.priceDecimals);
+/** The ±1 from the last fill. A mark that pokes through it does not walk it onto a new level. */
+function liveBuyTarget(_state: EngineState, start: number): number {
+  return start;
 }
-function liveSellTarget(state: EngineState, start: number): number {
-  const m = state.config.market;
-  let px = start;
-  for (let i = 0; i < 8; i++) {
-    if (!(state.mark > 0) || px > state.mark) break;
-    if (stepsAway(px, state.mark, state.factor) <= 0.25) break;
-    px = upLevel(px, state.factor, m.priceDecimals);
-  }
-  return px;
+
+/** The ±1 from the last fill. One level up only after that level fills, or as a bunch. */
+function liveSellTarget(_state: EngineState, start: number): number {
+  return start;
 }
 
 function oldHalfOnBook(state: EngineState, target: number, side: Side): boolean {
@@ -1334,7 +1311,7 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
   const freshBunch =
     opts.holdUntilFill === true &&
     /impulse-cool bunch|impulse-switch bunch|restore unreached|cap-relief|one lvl bunch|recuperate|spacing sum bunch|sum crossed bunch/.test(why);
-  if (isAccumulate(state) && !freshBunch && why !== "restore ±1" && !opts.escapeCap && fillAnchor(state)) {
+  if (isAccumulate(state) && !freshBunch && !opts.escapeCap && fillAnchor(state)) {
     const allowed = accumulateTargets(state);
     const onTarget = allowed.some((t) => t.side === side && sameRung(t.price, price, state.factor));
     if (!onTarget) {
@@ -1486,12 +1463,6 @@ function upLegOpen(state: EngineState): boolean {
   if (state.campaignSide !== "buy" || !(state.campaignExtreme != null && state.campaignExtreme > 0)) return false;
   const retrace = ((state.campaignExtreme - state.mark) / state.campaignExtreme) * 100;
   return retrace + 1e-9 < state.spacingPct;
-}
-
-/** A new bid more than one rung under the mark is the ladder, not the live −1. */
-function buyTooDeep(state: EngineState, price: number): boolean {
-  if (!(state.mark > 0) || !(price > 0) || price >= state.mark) return false;
-  return stepsAway(price, state.mark, state.factor) > 2.5;
 }
 
 /** One bot order per side. A hot up leg keeps the order nearest the mark, not the old ±1. */
@@ -2908,8 +2879,8 @@ function restorePairAround(state: EngineState, anchor: number): void {
   if (!(px > 0)) return;
   state.lastFillPrice = px;
   state.lastFillAt = state.now;
-  const buyAt = downLevel(px, state.factor, m.priceDecimals);
-  const sellAt = upLevel(px, state.factor, m.priceDecimals);
+  // Take-profit side is always 1.1. Longs: the sell. Shorts: the buy.
+  const { sell: sellAt, buy: buyAt } = levelsFromAnchor(px, m, state.factor);
   const keepBuy = wantedGridSide(state, "buy") && buyAt < state.mark - 1e-12;
   const keepSell = wantedGridSide(state, "sell") && sellAt > state.mark + 1e-12;
   for (const order of [...state.orders]) {
@@ -3011,8 +2982,9 @@ function impulseRestoreAnchor(
 function dropLeftoverGrid(state: EngineState, anchor: number | null): void {
   const m = state.config.market;
   const px = anchor != null ? roundPrice(anchor, m.priceDecimals) : 0;
-  const buyAt = px > 0 ? downLevel(px, state.factor, m.priceDecimals) : 0;
-  const sellAt = px > 0 ? upLevel(px, state.factor, m.priceDecimals) : 0;
+  const pair = px > 0 ? levelsFromAnchor(px, m, state.factor) : { buy: 0, sell: 0 };
+  const buyAt = pair.buy;
+  const sellAt = pair.sell;
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || isHoldOrder(order) || isPlusPackOrder(state, order)) continue;
     const keep =

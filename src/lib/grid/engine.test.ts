@@ -1370,11 +1370,11 @@ describe("SPCX accumulate", () => {
     const two = baseQty(bunch!.price, 50, SPCX.sizeDecimals);
     assert.ok(Math.abs(bunch!.qty - two) / two < 0.2, `2 tickets to the cool, not the extreme, got ${bunch?.qty} vs ${two}`);
     const anchor = roundPrice(origin * SPCX.defaultFactor ** 2, SPCX.priceDecimals);
-    const plus = upLevel(anchor, SPCX.defaultFactor, SPCX.priceDecimals);
+    const plus = levelsFromAnchor(anchor, SPCX, SPCX.defaultFactor).sell;
     const minus = downLevel(anchor, SPCX.defaultFactor, SPCX.priceDecimals);
     const sell = s.orders.find((o) => !o.holdUntilFill && o.side === "sell");
     const buy = s.orders.find((o) => !o.holdUntilFill && o.side === "buy");
-    assert.ok(sell && Math.abs(sell.price - plus) < 0.05, `+1 one level above the cool, got ${sell?.price} want ${plus}`);
+    assert.ok(sell && Math.abs(sell.price - plus) < 0.05, `take-profit 1.1 above the level, got ${sell?.price} want ${plus}`);
     assert.ok(buy && Math.abs(buy.price - minus) < 0.05, `−1 one level under the cool, got ${buy?.price} want ${minus}`);
   });
 
@@ -1398,7 +1398,7 @@ describe("SPCX accumulate", () => {
     const cooled = roundPrice(extreme / SPCX.defaultFactor, SPCX.priceDecimals);
     step(s, { now: 12_000, mark: cooled, live: live(cooled, 20, []) });
     const anchor = roundPrice(origin * SPCX.defaultFactor ** 2, SPCX.priceDecimals);
-    const plus = upLevel(anchor, SPCX.defaultFactor, SPCX.priceDecimals);
+    const plus = levelsFromAnchor(anchor, SPCX, SPCX.defaultFactor).sell;
     const minus = downLevel(anchor, SPCX.defaultFactor, SPCX.priceDecimals);
     const echoed = s.orders.map((o, i) => ({ ...o, id: `ex-${i}` }));
     step(s, { now: 20_000, mark: cooled, live: live(cooled, 20, echoed) });
@@ -2150,7 +2150,7 @@ describe("SPCX accumulate", () => {
     step(s, { now: 10_000, mark, live: live(mark, [bid]) });
     const cooled = roundPrice(mark / SPCX.defaultFactor, SPCX.priceDecimals);
     const buyAt = downLevel(buy, SPCX.defaultFactor, SPCX.priceDecimals);
-    const sellAt = upLevel(buy, SPCX.defaultFactor, SPCX.priceDecimals);
+    const sellAt = levelsFromAnchor(buy, SPCX, SPCX.defaultFactor).sell;
     const resting = [
       { id: "back-bid", side: "buy" as const, price: buyAt, qty: 0.17, notional: 24, placedAt: 1, mine: true },
       { id: "back-ask", side: "sell" as const, price: sellAt, qty: 0.17, notional: 24, placedAt: 1, mine: true },
@@ -2195,7 +2195,7 @@ describe("SPCX accumulate", () => {
     assert.ok(Math.abs(bunch!.qty - four) / four < 0.15, `4 tickets to 142.96, not 6 to the high, got ${bunch?.qty}`);
     assert.ok(Math.abs(bunch!.qty - four) < Math.abs(bunch!.qty - six));
     const level4 = roundPrice(origin * SPCX.defaultFactor ** 4, SPCX.priceDecimals);
-    const level5 = upLevel(level4, SPCX.defaultFactor, SPCX.priceDecimals);
+    const level5 = levelsFromAnchor(level4, SPCX, SPCX.defaultFactor).sell;
     assert.ok(s.lastBunchPrice != null && Math.abs(s.lastBunchPrice - level4) < 0.02, `stored level is 4, not the bunch, got ${s.lastBunchPrice}`);
     assert.ok(Math.abs(bunch!.price - level4) > 0.05, "the bunch order sits at the mark, not on the level");
     const fade = s.orders.find((o) => o.side === "sell" && !o.holdUntilFill);
@@ -2276,7 +2276,7 @@ describe("SPCX accumulate", () => {
     step(s, { now: 10_000, mark: 144.25, live: live(144.25) });
     step(s, { now: 20_000, mark: 142.96, live: live(142.96, s.orders.filter((o) => o.mine !== false)) });
     const level4 = roundPrice(origin * SPCX.defaultFactor ** 4, SPCX.priceDecimals);
-    const level5 = upLevel(level4, SPCX.defaultFactor, SPCX.priceDecimals);
+    const level5 = levelsFromAnchor(level4, SPCX, SPCX.defaultFactor).sell;
     const fade = s.orders.find((o) => o.side === "sell" && !o.holdUntilFill);
     assert.ok(fade && Math.abs(fade.price - level5) < 0.05);
     const kept = s.orders.filter((o) => o.id !== fade!.id && o.mine !== false);
@@ -2296,6 +2296,38 @@ describe("SPCX accumulate", () => {
     const nine = baseQty(next!.price, 225, SPCX.sizeDecimals);
     assert.ok(next && Math.abs(next.qty - ten) / ten < 0.15, `about 10 tickets from level 5, got ${next?.qty} vs ${ten}`);
     assert.ok(next && Math.abs(next.qty - ten) < Math.abs(next.qty - nine), "not the 9 from level 4");
+  });
+
+  it("a cool sells one level above the integer level, not a second price inside that level", () => {
+    const s = createInitialState({ market: BTC, startingEquity: 20_000, orderNotional: 25 });
+    s.lastFillPrice = 50860.6;
+    s.lastFillSide = "sell";
+    s.lastFillAt = 1;
+    s.position = { size: 0.004, entry: 49000 };
+    setArmed(s, true);
+    const live = (mark: number, orders: GridOrder[] = [], size = 0.004) =>
+      liveAccount({
+        equity: 20_000,
+        position: { size, entry: 49000 },
+        positionNotional: size * mark,
+        orders,
+      });
+    step(s, { now: 10_000, mark: 50880, live: live(50880) });
+    step(s, { now: 20_000, mark: 52100, live: live(52100, s.orders.filter((o) => o.mine !== false)) });
+    step(s, { now: 30_000, mark: 51350, live: live(51350, s.orders.filter((o) => o.mine !== false)) });
+    const bunch = s.orders.find((o) => o.holdUntilFill && o.side === "sell");
+    const fades = s.orders.filter((o) => o.side === "sell" && !o.holdUntilFill);
+    assert.ok(bunch, "the cool places one bunch");
+    assert.equal(fades.length, 1, "one sell beside the bunch, not three inside the level");
+    const level = s.lastBunchPrice ?? 0;
+    const fadePx = levelsFromAnchor(level, BTC, BTC.defaultFactor).sell;
+    assert.ok(Math.abs(fades[0]!.price - fadePx) < 0.05, `sell is the 1.1 take-profit ${fadePx}, got ${fades[0]?.price}`);
+    assert.equal(validLevels(s).sell, fadePx);
+    const book = s.orders.filter((o) => o.mine !== false);
+    step(s, { now: 33_000, mark: 51350, live: live(51350, book) });
+    assert.equal(s.orders.filter((o) => o.side === "sell" && !o.holdUntilFill).length, 1);
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell"), "the same level is not placed again");
+    assert.ok(!s.actions.some((a) => a.type === "cancel" && a.side === "sell"), "the filter does not cancel the take-profit");
   });
 
   it("a cool does not force a clip onto the bunch just because the sleeve is full", () => {
@@ -2851,28 +2883,23 @@ describe("portfolio sleeves", () => {
     assert.ok(!s.orders.some((o) => o.side === "buy" && (o.notional ?? 0) > 40));
   });
 
-  it("TSLA steps the sell up when the old +1 already filled", () => {
+  it("does not step a new sell when the last-fill +1 is under the mark", () => {
     const s = createInitialState({ market: TSLA, startingEquity: 10_000 });
     s.lastFillPrice = 360.23;
     s.lastFillAt = 1;
     s.lastFillSide = "buy";
     s.impulseAnchor = 368.51;
     s.position = { size: 2.95, entry: 350 };
-    s.soldRungs = [{ price: 363.2, at: 1 }];
     setArmed(s, true);
+    const levels = levelsFromAnchor(360.23, TSLA, TSLA.defaultFactor);
     step(s, { now: 5_000, mark: 368.51 });
     assert.equal(s.impulse, "none");
-    const sell = s.orders.find((o) => o.side === "sell");
-    assert.ok(sell, "the book is not left empty");
-    assert.ok(sell!.price > 368.51, `sell should sit above the mark, got ${sell?.price}`);
-    const sellPx = sell!.price;
+    assert.ok(!s.orders.some((o) => o.side === "sell"), "the last-fill +1 is under the mark — not a new level");
+    const buy = s.orders.find((o) => o.side === "buy" && !o.holdUntilFill);
+    assert.ok(buy && Math.abs(buy.price - levels.buy) < 0.05, `buy stays the last fill −1 ${levels.buy}, got ${buy?.price}`);
     step(s, { now: 8_000, mark: 368.51 });
-    assert.ok(
-      s.orders.some((o) => o.side === "sell" && Math.abs(o.price - sellPx) < 0.05),
-      "the sell above the mark stays",
-    );
-    const buy = s.orders.find((o) => o.side === "buy");
-    assert.ok(buy && buy.price > 365, "the buy is one level under the mark, not missing");
+    assert.equal(s.orders.filter((o) => o.side === "buy" && !o.holdUntilFill).length, 1);
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.side === "sell"));
   });
 
   it("a sold +1 is the one sell and is not stepped an extra level", () => {

@@ -115,7 +115,6 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     cancelledIds: [],
     impulseJustCooled: false,
     impulseCooledFrom: null,
-    impulseArmNext: null,
     impulseStarted: false,
     impulseSwitched: false,
     impulseTurn: null,
@@ -467,6 +466,7 @@ function applyFill(state: EngineState, fill: Fill) {
     }
   }
   state.orders = state.orders.filter((o) => o.id !== fill.orderId);
+  if (order && isHoldOrder(order)) forgetOpenHold(state, order);
   // A bunch is not a grid fill. The ±1 stays on the full levels from the cool.
   if (!order || !isHoldOrder(order)) {
     state.lastFillPrice = fill.price;
@@ -900,11 +900,11 @@ function hasNear(state: EngineState, target: number, side?: Side, opts?: { rungO
   const bunch = Boolean(opts?.bunch);
   return state.orders.some((o) => {
     if (side && o.side !== side) return false;
+    // The same price always blocks, bunch or ±1.
     if (sameRung(o.price, target, state.factor)) return true;
-    // Distance is per group. A bunch does not block a ±1, and a ±1 does not block a bunch.
+    // Farther than that, only the same group counts. A bunch does not block a ±1 one level away.
     if (isHoldOrder(o) !== bunch) return false;
     if (!bunch && !isMineOrder(o)) return false;
-    if (sameRung(o.price, target, state.factor)) return true;
     if (opts?.rungOnly) return false;
     if (stepsAway(o.price, target, state.factor) <= 1.05) return true;
     if (bunch) return false;
@@ -2303,7 +2303,6 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseLegOrigin = countLegOrigin(state);
       state.legGridFill = null;
       state.impulseTurn = turn;
-      state.impulseArmNext = null;
       rememberCampaign(state, switchTo, turn > 0 ? turn : state.mark, state.mark);
       state.impulseOrigin = turn > 0 ? turn : state.mark;
       state.impulseExtreme = state.mark;
@@ -2330,7 +2329,6 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseLegOrigin = countLegOrigin(state);
       state.legGridFill = null;
       state.impulseTurn = state.impulseExtreme;
-      state.impulseArmNext = null;
       resetStall(state);
       pushLog(state, "impulse", `${finished} impulse cool — ${how} — one bunch at the mark, no flip`);
     } else {
@@ -2339,7 +2337,6 @@ function updateImpulse(state: EngineState, input: StepInput) {
       state.impulseStarted = true;
       state.impulseOrigin = state.campaignOrigin ?? measuredFrom;
       state.impulseExtreme = state.mark;
-      state.impulseArmNext = null;
       state.impulseTurn = null;
       state.legGridFill = null;
       seedStall(state);
@@ -2853,13 +2850,28 @@ function countLegOrigin(state: EngineState): number | null {
   return fillAnchor(state) ?? state.impulseOrigin ?? state.campaignOrigin;
 }
 
-function bunchStillUnfilled(state: EngineState): boolean {
-  if (state.openHolds.some((t) => t.qty > 0 && t.price > 0)) return true;
-  return state.orders.some((o) => isMineOrder(o) && isHoldOrder(o) && !o.impulseProbe);
+function unfilledSwitchLevel(state: EngineState): number | null {
+  for (const ticket of state.openHolds) {
+    if (ticket.switchLevel != null && ticket.switchLevel > 0 && ticket.qty > 0) return ticket.switchLevel;
+  }
+  return null;
+}
+
+/** The latest switch bunch is the only unfilled bunch that counts. A real fill replaces it. */
+function markSwitchBunch(state: EngineState, side: Side, price: number, level: number): void {
+  if (!(level > 0)) return;
+  const order = state.orders.find(
+    (o) => isMineOrder(o) && isHoldOrder(o) && o.side === side && sameRung(o.price, price, state.factor),
+  );
+  const ticket = order
+    ? rememberOpenHold(state, order)
+    : state.openHolds.find((t) => t.side === side && sameRung(t.price, price, state.factor));
+  for (const hold of state.openHolds) hold.switchLevel = ticket && hold === ticket ? level : undefined;
+  state.lastBunchPrice = level;
 }
 
 /** Where the ±1 goes back. No full level: the last real fill.
- *  A switch whose bunch never filled uses that bunch level, and it counts as filled.
+ *  A switch whose own bunch never filled uses that integer level, unless a later fill replaced it.
  *  A full level: the integer level the leg cleared. */
 function impulseRestoreAnchor(
   state: EngineState,
@@ -2870,8 +2882,13 @@ function impulseRestoreAnchor(
   tag: "cool" | "switch",
 ): number | null {
   if (tickets < 1) {
-    if (tag === "switch" && bunchStillUnfilled(state) && state.lastBunchPrice != null && state.lastBunchPrice > 0) {
-      return state.lastBunchPrice;
+    const switchLevel = tag === "switch" ? unfilledSwitchLevel(state) : null;
+    if (
+      switchLevel != null &&
+      state.lastBunchPrice != null &&
+      sameRung(state.lastBunchPrice, switchLevel, state.factor)
+    ) {
+      return switchLevel;
     }
     const fill = fillAnchor(state);
     if (fill != null && fill > 0) return fill;
@@ -2919,7 +2936,6 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   const passed = origin != null && origin > 0 && endPx > 0 ? levelsPassed(origin, endPx, state.factor) : 1;
   const tickets = Math.max(0, passed);
   const gridAnchor = impulseRestoreAnchor(state, origin, passed, upLeg, tickets, tag);
-  if (tickets >= 1 && gridAnchor != null && gridAnchor > 0) state.lastBunchPrice = gridAnchor;
   // The unfilled kept ±1 comes off, unless it is already the ±1 this end puts back.
   dropLeftoverGrid(state, gridAnchor);
   const giveBack = () => {
@@ -2956,7 +2972,12 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   if (tickets < 1) {
     // Do not cancel the bunch and do not cancel a ±1 that is already on its rung.
     putGridBack();
-    const counted = tag === "switch" && state.lastBunchPrice != null && gridAnchor === state.lastBunchPrice;
+    const switchLevel = unfilledSwitchLevel(state);
+    const counted =
+      tag === "switch" &&
+      switchLevel != null &&
+      state.lastBunchPrice != null &&
+      sameRung(state.lastBunchPrice, switchLevel, state.factor);
     pushLog(
       state,
       "impulse",
@@ -2992,6 +3013,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     dropOtherBotOrders(state, why, existing, side);
     putBackUnreached(state, saved, end, side);
     putGridBack();
+    if (tag === "switch" && gridAnchor != null) markSwitchBunch(state, side, existing.price, gridAnchor);
     state.campaignBunched = true;
     pushLog(
       state,
@@ -3021,6 +3043,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   }
   putBackUnreached(state, saved, end, side);
   putGridBack();
+  if (tag === "switch" && gridAnchor != null) markSwitchBunch(state, side, price, gridAnchor);
   state.campaignBunched = true;
   if (acc) ratchetHighest(state, price, `${tag} bunch placed`);
   const where = merged.ranPast

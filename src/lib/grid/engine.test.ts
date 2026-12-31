@@ -2217,6 +2217,15 @@ describe("SPCX accumulate", () => {
     const five = baseQty(next!.price, 125, SPCX.sizeDecimals);
     assert.ok(Math.abs(next!.qty - nine) / nine < 0.15, `9 tickets from level 4, got ${next?.qty} vs ${nine}`);
     assert.ok(Math.abs(next!.qty - nine) < Math.abs(next!.qty - five), "not counted from 140");
+    assert.ok(
+      s.lastBunchPrice != null && Math.abs(s.lastBunchPrice - level4) < 0.02,
+      `a cool bunch does not replace the switch level, got ${s.lastBunchPrice}`,
+    );
+    assert.equal(
+      s.openHolds.find((t) => t.side === "buy" && Math.abs(t.price - 136.5) < 0.05)?.switchLevel,
+      undefined,
+      "the cool bunch is not a switch bunch",
+    );
   });
 
   it("a short switch counts an unfilled bunch level as filled and restores only the missing ±1", () => {
@@ -3475,7 +3484,6 @@ describe("proximity leftovers", () => {
     const stallAt = 10_000 + ANT.coolStallMs;
     step(s, { now: stallAt, mark: dip, live: live(dip) });
     assert.equal(s.impulse, "none");
-    assert.equal(s.impulseArmNext, null);
     const shown = snapshotPublic(s);
     assert.ok(shown.stallExtreme && shown.stallExtreme > 0, "the last extreme stays on the block after the clock slows");
     assert.ok(shown.stallElapsedMs > 0);

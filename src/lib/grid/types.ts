@@ -41,6 +41,8 @@ export type OpenHold = {
   parked?: boolean;
   /** Was 5 or more levels from the mark. Stays on the book until the mark is within 2 levels. */
   leave?: boolean;
+  /** Integer level of a bunch placed by a switch. Only this unfilled switch bunch counts as a fill. A cool bunch has none. */
+  switchLevel?: number;
 };
 
 export type Position = {
@@ -166,8 +168,6 @@ export type EngineState = {
   cancelledIds: string[];
   impulseJustCooled: boolean;
   impulseCooledFrom: Impulse | null;
-  /** Unused. A switch places its own bunch; a cool does not arm the other leg. */
-  impulseArmNext: "buy" | "sell" | null;
   /** This step entered a new impulse from flat. Park bunches; do not place. */
   impulseStarted: boolean;
   /** This step flipped a hot leg. Place one bunch now; do not park it. */
@@ -178,7 +178,7 @@ export type EngineState = {
   impulseLegOrigin: number | null;
   /** A ±1 that filled while this leg was open. The bunch is counted from here. */
   legGridFill: number | null;
-  /** Where the next bunch is counted from. The integer level last cleared, or the fade ±1 if that filled. A bunch fill does not change it. */
+  /** Where the next bunch is counted from. A real level fill, or the integer level of the latest unfilled switch bunch. A cool bunch does not change it. A bunch fill does not change it. */
   lastBunchPrice: number | null;
   /** lastFill (or mark) when the current impulse started. */
   impulseOrigin: number | null;

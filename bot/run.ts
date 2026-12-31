@@ -124,7 +124,7 @@ type SavedSettings = {
       plusTickets?: number;
       plusSells?: number[];
       plusOpenedAt?: number;
-      open_holds?: Array<{ side?: string; price?: number; qty?: number; reduceOnly?: boolean; parked?: boolean }>;
+      open_holds?: Array<{ side?: string; price?: number; qty?: number; reduceOnly?: boolean; parked?: boolean; switchLevel?: number }>;
       reliefQty?: number;
       reliefBaseline?: number;
       reliefPrice?: number;
@@ -399,6 +399,7 @@ function saveSettings(book: {
           qty: t.qty,
           reduceOnly: t.reduceOnly || undefined,
           parked: t.parked || undefined,
+          switchLevel: t.switchLevel || undefined,
         }))
       : undefined,
     reliefQty: book.engine.relief?.qty,
@@ -543,7 +544,16 @@ function makeBook(market: MarketProfile): Book {
       const price = Number(t?.price);
       const qty = Number(t?.qty);
       if ((t?.side !== "buy" && t?.side !== "sell") || !(price > 0) || !(qty > 0)) return [];
-      return [{ side: t.side, price, qty, reduceOnly: t.reduceOnly || undefined, parked: t.parked || undefined, triedAt: 0 }];
+      const level = Number(t?.switchLevel);
+      return [{
+        side: t.side,
+        price,
+        qty,
+        reduceOnly: t.reduceOnly || undefined,
+        parked: t.parked || undefined,
+        switchLevel: Number.isFinite(level) && level > 0 ? level : undefined,
+        triedAt: 0,
+      }];
     });
   }
   const reliefQty = Number(savedM?.reliefQty);

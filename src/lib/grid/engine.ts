@@ -145,7 +145,6 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     highestLvl: null,
     holdIds: [],
     openHolds: [],
-    soldRungs: [],
     orderLog: [],
     orderEvents: [],
     journalSeq: 1,
@@ -477,7 +476,6 @@ function applyFill(state: EngineState, fill: Fill) {
   if (isAccumulate(state)) ratchetHighest(state, fill.price, "fill");
   noteRealBuy(state, fill, order ? isHoldOrder(order) : false);
   applyBuyLot(state, fill.side, fill.price, fill.qty);
-  if (fill.side === "sell") rememberSoldRung(state, fill.price);
   pushLog(state, "fill", `fill ${fill.side.toUpperCase()} ${fill.price.toFixed(5)} × ${fill.qty.toFixed(1)}`, {
     side: fill.side,
     price: fill.price,
@@ -639,7 +637,6 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     state.fillsThisCycle.push(fill);
     noteRealBuy(state, fill, isHoldOrder(cand));
     applyBuyLot(state, fill.side, fill.price, fill.qty);
-    if (cand.side === "sell") rememberSoldRung(state, cand.price);
   }
   for (const o of vanished) {
     if (filledIds.has(o.id) || isHoldOrder(o)) continue;
@@ -658,7 +655,6 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     state.fillsThisCycle.push(fill);
     noteRealBuy(state, fill, isHoldOrder(o));
     applyBuyLot(state, fill.side, fill.price, fill.qty);
-    if (o.side === "sell") rememberSoldRung(state, o.price);
   }
   if (state.fillsThisCycle.length) {
     const moved = Math.abs(nextSize - prevSize);
@@ -859,16 +855,7 @@ function historyWouldHaveHit(state: EngineState, order: GridOrder): boolean {
   return state.markHistory.some((t) => t.t >= order.placedAt - 1 && wouldHaveHit(order, t.p, state.factor));
 }
 
-const SOLD_RUNG_MS = 12 * 60 * 60 * 1000;
 const PENDING_MS = 45_000;
-
-function rememberSoldRung(state: EngineState, price: number) {
-  const px = roundPrice(price, state.config.market.priceDecimals);
-  state.soldRungs = [
-    ...state.soldRungs.filter((r) => state.now - r.at < SOLD_RUNG_MS && !sameRung(r.price, px, state.factor)),
-    { price: px, at: state.now },
-  ].slice(-48);
-}
 
 /** Full levels the leg actually cleared. 3.67 → 3. The fraction is not a bunch. */
 function levelsPassed(origin: number, extreme: number, factor: number): number {
@@ -1019,14 +1006,6 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
 
   if (!opts.ignoreJustFilled && state.lastFillPrice && sameRung(target, state.lastFillPrice, state.factor)) {
     return { reason: `just-filled level ${target.toFixed(5)}` };
-  }
-  // The filled price itself is not placed again. The ±1 one level away still is.
-  if (
-    side === "sell" &&
-    !opts.holdUntilFill &&
-    state.soldRungs.some((r) => sameRung(r.price, target, state.factor))
-  ) {
-    return { reason: `level already filled ${target.toFixed(5)}` };
   }
 
   // A hold is still the bot's order. allowExtra does not make a second one legal.
@@ -1399,9 +1378,31 @@ function isHoldOrder(order: GridOrder): boolean {
   return order.holdUntilFill === true;
 }
 
+function holdTicket(state: EngineState, side: Side, price: number): OpenHold | undefined {
+  return state.openHolds.find((t) => t.side === side && sameRung(t.price, price, state.factor));
+}
+
+function liveHold(state: EngineState, side: Side, price: number): GridOrder | undefined {
+  return state.orders.find(
+    (o) => isMineOrder(o) && isHoldOrder(o) && o.side === side && sameRung(o.price, price, state.factor),
+  );
+}
+
+function bunchPlace(qty: number, reduceOnly: boolean): PlaceOpts {
+  return {
+    qty,
+    reduceOnly,
+    allowExtra: true,
+    allowImpulse: true,
+    holdUntilFill: true,
+    ignoreJustFilled: true,
+    allowStackedHold: true,
+  };
+}
+
 function rememberOpenHold(state: EngineState, order: GridOrder, reduceOnly?: boolean): OpenHold {
   const price = roundPrice(order.price, state.config.market.priceDecimals);
-  const hit = state.openHolds.find((t) => t.side === order.side && sameRung(t.price, price, state.factor));
+  const hit = holdTicket(state, order.side, price);
   if (hit) {
     hit.qty = order.qty;
     hit.price = price;
@@ -1432,10 +1433,8 @@ function chaseParked(state: EngineState) {
   if (state.impulse === "none") return;
   for (const order of [...state.orders]) {
     if (!isHoldOrder(order)) continue;
-    const ticket = state.openHolds.find(
-      (t) => t.parked && t.side === order.side && sameRung(t.price, order.price, state.factor),
-    );
-    if (!ticket) continue;
+    const ticket = holdTicket(state, order.side, order.price);
+    if (!ticket?.parked) continue;
     if (legKeepsBunch(state, order.side) || shouldLeaveBunch(state, order.side, order.price)) {
       ticket.parked = false;
       continue;
@@ -2784,6 +2783,12 @@ function closingReduce(state: EngineState, side: Side): boolean {
   );
 }
 
+/** A reducing close cannot be bigger than the position. */
+function sizedQty(state: EngineState, side: Side, qty: number): number {
+  const capped = closingReduce(state, side) ? Math.min(qty, Math.abs(state.position.size)) : qty;
+  return roundQty(capped, state.config.market.sizeDecimals);
+}
+
 /** Same side the leg took is not put back. The other side is put back on its own side. */
 function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: number, freshSide: Side): void {
   const m = state.config.market;
@@ -2792,24 +2797,14 @@ function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: numbe
     if (same && tradedThroughOrder(ticket.side, ticket.price, state.impulseLegOrigin, state.impulseTurn, endPrice)) continue;
     if (same && (!(endPrice > 0) || withinSpacingPct(state, ticket.price, endPrice))) continue;
     if (state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor))) continue;
-    let qty = ticket.qty;
     const reducing = closingReduce(state, ticket.side);
-    if (reducing) qty = roundQty(Math.min(qty, Math.abs(state.position.size)), m.sizeDecimals);
-    else qty = roundQty(qty, m.sizeDecimals);
+    const qty = sizedQty(state, ticket.side, ticket.qty);
     const price = roundPrice(ticket.price, m.priceDecimals);
     if (!(qty > 0) || !meetsExchangeMins(state, qty, price)) {
       pushLog(state, "impulse", `unreached ${ticket.side.toUpperCase()} ${price.toFixed(m.priceDecimals)} not restored — below min`);
       continue;
     }
-    placeLimit(state, ticket.side, price, "restore unreached bunch", {
-      qty,
-      reduceOnly: Boolean(ticket.reduceOnly) || reducing,
-      allowExtra: true,
-      allowImpulse: true,
-      holdUntilFill: true,
-      ignoreJustFilled: true,
-      allowStackedHold: true,
-    });
+    placeLimit(state, ticket.side, price, "restore unreached bunch", bunchPlace(qty, Boolean(ticket.reduceOnly) || reducing));
   }
 }
 
@@ -2840,8 +2835,8 @@ function restorePairAround(state: EngineState, anchor: number): void {
   // The leftover cancel already ran. This only puts back a side that is missing.
   // Take-profit side is always 1.1. Longs: the sell. Shorts: the buy.
   const { sell: sellAt, buy: buyAt } = levelsFromAnchor(px, m, state.factor);
-  const keepBuy = wantedGridSide(state, "buy") && buyAt < state.mark - 1e-12;
-  const keepSell = wantedGridSide(state, "sell") && sellAt > state.mark + 1e-12;
+  const keepBuy = wantedGridSide(state, "buy") && restsBeyondMarket("buy", buyAt, state.mark);
+  const keepSell = wantedGridSide(state, "sell") && restsBeyondMarket("sell", sellAt, state.mark);
   if (keepBuy && !hasNear(state, buyAt, "buy")) {
     placeLimit(state, "buy", buyAt, "restore ±1", { allowStackedHold: true, allowImpulse: true });
   }
@@ -2880,12 +2875,10 @@ function unfilledSwitchLevel(state: EngineState): number | null {
 /** The latest switch bunch is the only unfilled bunch that counts. A real fill replaces it. */
 function markSwitchBunch(state: EngineState, side: Side, price: number, level: number): void {
   if (!(level > 0)) return;
-  const order = state.orders.find(
-    (o) => isMineOrder(o) && isHoldOrder(o) && o.side === side && sameRung(o.price, price, state.factor),
-  );
+  const order = liveHold(state, side, price);
   const ticket = order
     ? rememberOpenHold(state, order)
-    : state.openHolds.find((t) => t.side === side && sameRung(t.price, price, state.factor));
+    : holdTicket(state, side, price);
   for (const hold of state.openHolds) hold.switchLevel = ticket && hold === ticket ? level : undefined;
   state.lastBunchPrice = level;
 }
@@ -2933,12 +2926,12 @@ function dropLeftoverGrid(state: EngineState, anchor: number | null): void {
       (wantedGridSide(state, "buy") &&
         buyAt > 0 &&
         order.side === "buy" &&
-        buyAt < state.mark - 1e-12 &&
+        restsBeyondMarket("buy", buyAt, state.mark) &&
         sameRung(order.price, buyAt, state.factor)) ||
       (wantedGridSide(state, "sell") &&
         sellAt > 0 &&
         order.side === "sell" &&
-        sellAt > state.mark + 1e-12 &&
+        restsBeyondMarket("sell", sellAt, state.mark) &&
         sameRung(order.price, sellAt, state.factor));
     if (keep) continue;
     dropOrder(state, order, "impulse end — leftover ±1");
@@ -3014,22 +3007,18 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   const usd = tickets * state.config.orderNotional;
   const freshQty = liftQtyToMins(state, baseQty(fresh, usd, m.sizeDecimals), fresh);
   const merged = mergeNearBunch(state, side, fresh, freshQty);
-  let price = merged.price;
-  let qty = merged.qty;
+  const price = merged.price;
   const reducing = closingReduce(state, side);
-  if (reducing) qty = roundQty(Math.min(qty, Math.abs(state.position.size)), m.sizeDecimals);
-  else qty = roundQty(qty, m.sizeDecimals);
+  const qty = sizedQty(state, side, merged.qty);
   if (!(qty > 0) || !meetsExchangeMins(state, qty, price)) {
     giveBack();
     putGridBack();
     pushLog(state, "impulse", `${tag} bunch skipped — below min`);
     return;
   }
-  const existing = state.orders.find(
-    (o) => isMineOrder(o) && isHoldOrder(o) && o.side === side && sameRung(o.price, price, state.factor),
-  );
+  const existing = liveHold(state, side, price);
   if (existing && Math.abs(existing.qty - qty) <= Math.max(1e-9, qty * 0.02)) {
-    const ticket = state.openHolds.find((t) => t.side === side && sameRung(t.price, existing.price, state.factor));
+    const ticket = holdTicket(state, side, existing.price);
     if (ticket) ticket.parked = false;
     dropOtherBotOrders(state, why, end, existing, side);
     booked(existing.price);
@@ -3043,15 +3032,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
   dropOtherBotOrders(state, why, end, undefined, side);
   const placeWhy = tag === "cool" ? "impulse-cool bunch @ mark" : "impulse-switch bunch @ mark";
   if (
-    !placeLimit(state, side, price, placeWhy, {
-      qty,
-      reduceOnly: reducing,
-      allowExtra: true,
-      allowImpulse: true,
-      holdUntilFill: true,
-      ignoreJustFilled: true,
-      allowStackedHold: true,
-    })
+    !placeLimit(state, side, price, placeWhy, bunchPlace(qty, reducing))
   ) {
     putBackUnreached(state, saved, end, side);
     noteCoolAnchor(state);
@@ -3110,7 +3091,7 @@ function shouldLeaveBunch(state: EngineState, side: Side, price: number): boolea
   if (!restsBeyondMarket(side, price, state.mark)) return false;
   const steps = stepsAway(price, state.mark, state.factor);
   if (steps >= 5) return true;
-  const ticket = state.openHolds.find((t) => t.side === side && sameRung(t.price, price, state.factor));
+  const ticket = holdTicket(state, side, price);
   return Boolean(ticket?.leave) && steps > 2;
 }
 
@@ -3122,7 +3103,7 @@ function crossedBunch(state: EngineState, side: Side, price: number): boolean {
 
 /** A bunch left at 5 levels has come inside 2 and was not traded through. This start leaves it. */
 function insideLeftBunch(state: EngineState, order: GridOrder): boolean {
-  const ticket = state.openHolds.find((t) => t.side === order.side && sameRung(t.price, order.price, state.factor));
+  const ticket = holdTicket(state, order.side, order.price);
   if (!ticket?.leave) return false;
   const steps = stepsAway(order.price, state.mark, state.factor);
   return steps <= 2 && restsBeyondMarket(order.side, order.price, state.mark) && !crossedBunch(state, order.side, order.price);
@@ -3144,11 +3125,10 @@ function cancelHoldOrder(state: EngineState, order: GridOrder, why: string): voi
 /** Mark is within 2 levels of a bunch that was left out at 5. Crossed size joins the closer same-side bunch. Not crossed stays where it was. */
 function foldCloseCrossed(state: EngineState): void {
   if (!state.config.armed || !(state.mark > 0)) return;
-  const m = state.config.market;
   for (const side of ["buy", "sell"] as const) {
     const mine = state.orders.filter((o) => isMineOrder(o) && isHoldOrder(o) && o.side === side);
     for (const order of [...mine]) {
-      const ticket = state.openHolds.find((t) => t.side === side && sameRung(t.price, order.price, state.factor));
+      const ticket = holdTicket(state, side, order.price);
       if (!ticket?.leave) continue;
       const steps = stepsAway(order.price, state.mark, state.factor);
       const crossed = !restsBeyondMarket(side, order.price, state.mark) || crossedBunch(state, side, order.price);
@@ -3174,31 +3154,14 @@ function foldCloseCrossed(state: EngineState): void {
         continue;
       }
       const reducing = closingReduce(state, side);
-      let qty = roundQty(closer.qty + order.qty, m.sizeDecimals);
-      if (reducing) qty = roundQty(Math.min(qty, Math.abs(state.position.size)), m.sizeDecimals);
+      const qty = sizedQty(state, side, closer.qty + order.qty);
       const price = closer.price;
       cancelHoldOrder(state, order, "crossed bunch summed");
       forgetOpenHold(state, order);
       cancelHoldOrder(state, closer, "crossed bunch summed");
-      const placed = placeLimit(state, side, price, "sum crossed bunch", {
-        qty,
-        reduceOnly: reducing,
-        allowExtra: true,
-        allowImpulse: true,
-        holdUntilFill: true,
-        ignoreJustFilled: true,
-        allowStackedHold: true,
-      });
+      const placed = placeLimit(state, side, price, "sum crossed bunch", bunchPlace(qty, reducing));
       if (!placed) {
-        placeLimit(state, side, price, "sum crossed bunch", {
-          qty: closer.qty,
-          reduceOnly: reducing,
-          allowExtra: true,
-          allowImpulse: true,
-          holdUntilFill: true,
-          ignoreJustFilled: true,
-          allowStackedHold: true,
-        });
+        placeLimit(state, side, price, "sum crossed bunch", bunchPlace(closer.qty, reducing));
       }
     }
   }
@@ -3258,7 +3221,7 @@ function clearKnife(state: EngineState) {
       !isHoldOrder(o) &&
       !isPlusPackOrder(state, o) &&
       o.side === keepSide &&
-      (keepSide === "buy" ? o.price < state.mark - 1e-12 : o.price > state.mark + 1e-12),
+      restsBeyondMarket(keepSide, o.price, state.mark),
   );
   keepers.sort((a, b) => Math.abs(a.price - state.mark) - Math.abs(b.price - state.mark));
   const keep = keepers[0];

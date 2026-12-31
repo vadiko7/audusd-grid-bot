@@ -525,7 +525,6 @@ describe("engine cycle", () => {
     assert.ok(Math.abs((s.lastFillPrice ?? 0) - tp) < 1e-6);
     const sells = s.actions.filter((a) => a.type === "place" && a.side === "sell");
     assert.ok(!sells.some((a) => Math.abs(a.price - tp) < 1e-6), "must not re-sell the filled TP");
-    assert.ok(s.soldRungs.some((r) => Math.abs(r.price - tp) < 1e-6));
   });
 
   it("pending ghost does not log order-gone and expires so ±1 can re-place", () => {
@@ -2995,8 +2994,6 @@ describe("portfolio sleeves", () => {
     s.lastFillSide = "buy";
     s.impulseAnchor = anchor;
     s.position = { size: 4, entry: 140 };
-    const one = upLevel(anchor, ANT.defaultFactor, ANT.priceDecimals);
-    s.soldRungs = [{ price: one, at: 1 }];
     setArmed(s, true);
     const live = (mark: number, orders: typeof s.orders = []) =>
       liveAccount({

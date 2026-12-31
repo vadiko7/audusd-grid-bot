@@ -108,7 +108,6 @@ type SavedSettings = {
       lastFillAt?: number;
       highestLvl?: number;
       holdOrderIds?: string[];
-      sold_rungs?: Array<{ price: number; at: number }>;
       impulseAnchor?: number;
       campaignOrigin?: number;
       campaignSide?: string;
@@ -328,7 +327,6 @@ function saveSettings(book: {
     lastFillAt: number | null;
     highestLvl: number | null;
     holdIds: string[];
-    soldRungs: Array<{ price: number; at: number }>;
     impulseAnchor: number | null;
     campaignOrigin: number | null;
     campaignSide: string | null;
@@ -369,7 +367,6 @@ function saveSettings(book: {
     lastFillAt: book.engine.lastFillAt ?? undefined,
     highestLvl: book.engine.highestLvl ?? undefined,
     holdOrderIds: book.engine.holdIds.length ? book.engine.holdIds : undefined,
-    sold_rungs: book.engine.soldRungs.length ? book.engine.soldRungs : undefined,
     impulseAnchor: book.engine.impulseAnchor ?? undefined,
     campaignOrigin: book.engine.campaignOrigin ?? undefined,
     campaignSide: book.engine.campaignSide ?? undefined,
@@ -477,12 +474,6 @@ function makeBook(market: MarketProfile): Book {
   if (Number.isFinite(hi) && hi > 0) engine.highestLvl = hi;
   const holds = saved.markets?.[market.symbol]?.holdOrderIds;
   if (Array.isArray(holds)) engine.holdIds = holds.filter((id) => typeof id === "string" && id.length > 0);
-  const sold = savedM?.sold_rungs;
-  if (Array.isArray(sold)) {
-    engine.soldRungs = sold
-      .filter((r) => r && Number(r.price) > 0 && Number(r.at) > 0)
-      .map((r) => ({ price: Number(r.price), at: Number(r.at) }));
-  }
   const anchor = Number(savedM?.impulseAnchor);
   if (Number.isFinite(anchor) && anchor > 0) engine.impulseAnchor = anchor;
   const campaignOrigin = Number(savedM?.campaignOrigin);
@@ -870,7 +861,7 @@ async function tick() {
         mark: book.mark,
         live: book.live,
       });
-        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked || book.engine.lastBunchPrice || book.engine.legGridFill) saveSettings(book);
+        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked || book.engine.lastBunchPrice || book.engine.legGridFill) saveSettings(book);
     }
     for (const book of books) flushBlotter(book);
     flushOrderLog();
@@ -1551,7 +1542,7 @@ async function main() {
           setArmed(book.engine, true);
         }
         saveSettings(book);
-        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.soldRungs.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked || book.engine.lastBunchPrice || book.engine.legGridFill) saveSettings(book);
+        if (book.engine.lastFillPrice || book.engine.highestLvl || book.engine.holdIds.length || book.engine.campaignOrigin || book.engine.openHolds.length || book.engine.positionTracked || book.engine.lastBunchPrice || book.engine.legGridFill) saveSettings(book);
         for (const l of book.engine.logs.slice(-8)) {
           if (
             l.level === "gate" ||

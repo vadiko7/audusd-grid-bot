@@ -228,8 +228,6 @@ export type EngineState = {
   holdIds: string[];
   /** Cool / impulse limits to keep replacing until a real fill. */
   openHolds: OpenHold[];
-  /** Sell rungs that filled (or vanished at/through mark). Do not re-place. */
-  soldRungs: Array<{ price: number; at: number }>;
   /** Every bot order, from place until fill or cancel. Capped; the desk and CSV keep the tail. */
   orderLog: OrderRecord[];
   /** Events emitted this step. The process appends them to data/orders.csv. */

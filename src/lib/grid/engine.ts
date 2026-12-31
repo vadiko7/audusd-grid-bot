@@ -1451,6 +1451,11 @@ function forgetOpenHold(state: EngineState, order: GridOrder) {
   state.holdIds = state.holdIds.filter((id) => id !== order.id);
 }
 
+function keepLiveHoldIds(state: EngineState): void {
+  const live = new Set(state.orders.map((o) => o.id));
+  state.holdIds = state.holdIds.filter((id) => live.has(id));
+}
+
 function upLegOpen(state: EngineState): boolean {
   if (!isAccumulate(state) || !(state.mark > 0)) return false;
   if (state.impulse === "buy") return true;
@@ -1469,9 +1474,7 @@ function keepOnePerSide(state: EngineState) {
     upLegOpen(state) ||
     (anchor != null && state.mark > anchor && stepsAway(anchor, state.mark, state.factor) > 2);
   const score = (order: GridOrder, target: number) => {
-    const probe =
-      order.impulseProbe &&
-      ((state.impulse === "buy" && order.side === "buy") || (state.impulse === "sell" && order.side === "sell"));
+    const probe = order.impulseProbe && legKeepsBunch(state, order.side);
     if (probe) return -1;
     if (followMark || !(target > 0)) return Math.abs(order.price - state.mark);
     return Math.abs(order.price - target);
@@ -1500,8 +1503,7 @@ function keepOnePerSide(state: EngineState) {
     dropOrder(state, order, "keep 2 — one order per side");
   }
   state.orders = state.orders.filter((o) => !ids.has(o.id));
-  const live = new Set(state.orders.map((o) => o.id));
-  state.holdIds = state.holdIds.filter((id) => live.has(id));
+  keepLiveHoldIds(state);
   state.openHolds = state.openHolds.filter(
     (t) => t.parked || state.orders.some((o) => o.side === t.side && sameRung(o.price, t.price, state.factor)),
   );
@@ -1536,8 +1538,7 @@ function isMineOrder(order: GridOrder): boolean {
 function cancelBotLeftovers(state: EngineState, reason: string) {
   cancelAll(state, reason);
   state.orders = state.orders.filter((o) => !isMineOrder(o) || isHoldOrder(o));
-  const live = new Set(state.orders.map((o) => o.id));
-  state.holdIds = state.holdIds.filter((id) => live.has(id));
+  keepLiveHoldIds(state);
 }
 
 function cancelAll(state: EngineState, reason: string) {
@@ -1577,6 +1578,12 @@ function dropOrder(state: EngineState, order: GridOrder, why: string) {
     `clean ${order.side.toUpperCase()} ${order.price.toFixed(m.priceDecimals)} — ${why}`,
   );
   closeOrderRecord(state, order, "canceled", null, why === "±1 leftover — other side filled");
+}
+
+/** Cancel this order and take it off the book. */
+function takeOff(state: EngineState, order: GridOrder, why: string): void {
+  dropOrder(state, order, why);
+  state.orders = state.orders.filter((o) => o.id !== order.id);
 }
 
 function accumulateTargets(state: EngineState): { side: Side; price: number }[] {
@@ -1653,8 +1660,7 @@ function cleanCrowded(state: EngineState) {
     kept.push(...sideKept);
   }
   state.orders = kept;
-  const live = new Set(state.orders.map((o) => o.id));
-  state.holdIds = state.holdIds.filter((id) => live.has(id));
+  keepLiveHoldIds(state);
   pruneCrowdedTickets(state, targets);
 }
 
@@ -2025,8 +2031,7 @@ function sumInsideBunch(state: EngineState, side: Side, price: number, opts: Pla
   }
   for (const bunch of near) {
     suppressPendingPlace(state, bunch);
-    dropOrder(state, bunch, "spacing sum into bunch");
-    state.orders = state.orders.filter((o) => o.id !== bunch.id);
+    takeOff(state, bunch, "spacing sum into bunch");
   }
   const qty = roundQty(total, state.config.market.sizeDecimals);
   placeLimit(state, side, far, "spacing sum bunch", {
@@ -2487,6 +2492,15 @@ function lowerBunchForRecuperate(
   return seen.reduce((a, b) => (a.price > b.price ? a : b));
 }
 
+function recuperatePlace(state: EngineState, price: number, qty: number, why: string): boolean {
+  return placeLimit(state, "buy", price, why, {
+    qty,
+    allowExtra: true,
+    allowImpulse: true,
+    holdUntilFill: true,
+  });
+}
+
 function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
   const m = state.config.market;
   const clip = roundQty(qty, m.sizeDecimals);
@@ -2498,14 +2512,7 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
       pushLog(state, "impulse", "cap-relief filled but recuperate skipped — qty below min");
       return;
     }
-    if (
-      !placeLimit(state, "buy", mid, "recuperate cap-relief", {
-        qty: clip,
-        allowExtra: true,
-        allowImpulse: true,
-        holdUntilFill: true,
-      })
-    ) {
+    if (!recuperatePlace(state, mid, clip, "recuperate cap-relief")) {
       pushLog(state, "impulse", "cap-relief recuperate not placed");
       return;
     }
@@ -2532,14 +2539,7 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
     state.openHolds = state.openHolds.filter(
       (t) => !(t.side === "buy" && sameRung(t.price, bunch.price, state.factor)),
     );
-    if (
-      !placeLimit(state, "buy", bunch.price, "recuperate added to bunch below impulse start", {
-        qty: merged,
-        allowExtra: true,
-        allowImpulse: true,
-        holdUntilFill: true,
-      })
-    ) {
+    if (!recuperatePlace(state, bunch.price, merged, "recuperate added to bunch below impulse start")) {
       pushLog(state, "impulse", "recuperate not added to the lower bunch");
       return;
     }
@@ -2556,14 +2556,7 @@ function placeRecuperate(state: EngineState, qty: number, soldAt: number) {
     pushLog(state, "impulse", "recuperate one-lvl skipped — qty below min");
     return;
   }
-  if (
-    !placeLimit(state, "buy", px, "one lvl bunch below the sell", {
-      qty: clip,
-      allowExtra: true,
-      allowImpulse: true,
-      holdUntilFill: true,
-    })
-  ) {
+  if (!recuperatePlace(state, px, clip, "one lvl bunch below the sell")) {
     pushLog(state, "impulse", "one lvl bunch below the sell not placed");
     return;
   }
@@ -2718,8 +2711,7 @@ function dropOtherBotOrders(state: EngineState, why: string, endPrice: number, k
       withinSpacingPct(state, order.price, endPrice) ||
       tradedThroughOrder(order.side, order.price, state.impulseLegOrigin, state.impulseTurn, endPrice);
     if (!replaced) continue;
-    dropOrder(state, order, why);
-    state.orders = state.orders.filter((o) => o.id !== order.id);
+    takeOff(state, order, why);
   }
   state.openHolds = state.openHolds.filter(
     (t) =>
@@ -2762,10 +2754,7 @@ function tradedThroughOrder(
   mark: number,
 ): boolean {
   if (!(price > 0)) return false;
-  if (mark > 0) {
-    if (side === "buy" && price >= mark - 1e-12) return true;
-    if (side === "sell" && price <= mark + 1e-12) return true;
-  }
+  if (mark > 0 && !restsBeyondMarket(side, price, mark)) return true;
   if (!(extreme != null && extreme > 0)) return false;
   const start = origin != null && origin > 0 ? origin : extreme;
   const lo = Math.min(start, extreme);
@@ -2855,16 +2844,12 @@ function restorePairAround(state: EngineState, anchor: number): void {
   setCenter(state, px);
   const pair = restingPair(state, px);
   if (!pair) return;
-  if (pair.keepBuy && !hasNear(state, pair.buy, "buy")) {
-    placeLimit(state, "buy", pair.buy, "restore ±1", {
-      reduceOnly: closingReduce(state, "buy"),
-      allowStackedHold: true,
-      allowImpulse: true,
-    });
-  }
-  if (pair.keepSell && !hasNear(state, pair.sell, "sell")) {
-    placeLimit(state, "sell", pair.sell, "restore ±1", {
-      reduceOnly: closingReduce(state, "sell"),
+  for (const side of ["buy", "sell"] as const) {
+    const price = side === "buy" ? pair.buy : pair.sell;
+    const keep = side === "buy" ? pair.keepBuy : pair.keepSell;
+    if (!keep || hasNear(state, price, side)) continue;
+    placeLimit(state, side, price, "restore ±1", {
+      reduceOnly: closingReduce(state, side),
       allowStackedHold: true,
       allowImpulse: true,
     });
@@ -2956,8 +2941,7 @@ function dropLeftoverGrid(state: EngineState, anchor: number | null): void {
       ((pair.keepBuy && order.side === "buy" && sameRung(order.price, pair.buy, state.factor)) ||
         (pair.keepSell && order.side === "sell" && sameRung(order.price, pair.sell, state.factor)));
     if (keep) continue;
-    dropOrder(state, order, "impulse end — leftover ±1");
-    state.orders = state.orders.filter((o) => o.id !== order.id);
+    takeOff(state, order, "impulse end — leftover ±1");
   }
 }
 
@@ -3136,12 +3120,16 @@ function insideLeftBunch(state: EngineState, order: GridOrder): boolean {
   return steps <= 2 && restsBeyondMarket(order.side, order.price, state.mark) && !crossedBunch(state, order.side, order.price);
 }
 
-function cancelHoldOrder(state: EngineState, order: GridOrder, why: string): void {
+function pullHold(state: EngineState, order: GridOrder, why: string): void {
   suppressPendingPlace(state, order);
   state.orders = state.orders.filter((o) => o.id !== order.id);
   state.holdIds = state.holdIds.filter((id) => id !== order.id);
   emitCancel(state, order, why);
   closeOrderRecord(state, order, "canceled");
+}
+
+function cancelHoldOrder(state: EngineState, order: GridOrder, why: string): void {
+  pullHold(state, order, why);
   pushLog(
     state,
     "clean",
@@ -3219,11 +3207,7 @@ function parkLiveHolds(state: EngineState) {
     ticket.leave = false;
     ticket.parked = true;
     ticket.triedAt = state.now;
-    suppressPendingPlace(state, order);
-    state.orders = state.orders.filter((o) => o.id !== order.id);
-    state.holdIds = state.holdIds.filter((id) => id !== order.id);
-    emitCancel(state, order, "impulse park");
-    closeOrderRecord(state, order, "canceled");
+    pullHold(state, order, "impulse park");
     pushLog(
       state,
       "clean",
@@ -3260,8 +3244,7 @@ function clearKnife(state: EngineState) {
     if (isPlusPackOrder(state, order) && !packSellOnKnife && !packBuyOnLegUp) continue;
     if (keep && order.id === keep.id) continue;
     suppressPendingPlace(state, order);
-    dropOrder(state, order, "impulse — off the knife");
-    state.orders = state.orders.filter((o) => o.id !== order.id);
+    takeOff(state, order, "impulse — off the knife");
   }
 }
 

@@ -32,7 +32,7 @@ export type MarketProfile = {
   /** Kept for the desk. The engine cools on one full spacing of giveback, or on coolStallMs inside that spacing. */
   impulseCoolPct: number;
   impulseWindowMs: number;
-  /** Slowdown cool. Stocks and slow books 30m, XAU 4m, ETH and BTC 90s. */
+  /** Slowdown cool. Stocks 30m. XAU, BTC, ETH, and NATGAS 15m. A fast turn uses the switch, not this clock. */
   coolStallMs: number;
   proximityMult: number;
   proximityMinPct: number;
@@ -249,7 +249,7 @@ export const ETH: MarketProfile = {
   impulseTriggerPct: 1.25,
   impulseCoolPct: 0.56,
   impulseWindowMs: 50_000,
-  coolStallMs: 90_000,
+  coolStallMs: 15 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 1.0,
   proximityMaxPct: 1.0,
@@ -335,7 +335,7 @@ export const XAU: MarketProfile = {
   impulseTriggerPct: 0.65,
   impulseCoolPct: 0.35,
   impulseWindowMs: 50_000,
-  coolStallMs: 4 * 60_000,
+  coolStallMs: 15 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 0.625,
   proximityMaxPct: 0.625,
@@ -378,7 +378,7 @@ export const BTC: MarketProfile = {
   impulseTriggerPct: 1,
   impulseCoolPct: 0.42,
   impulseWindowMs: 50_000,
-  coolStallMs: 90_000,
+  coolStallMs: 15 * 60_000,
   proximityMult: 1.25,
   proximityMinPct: 0.75,
   proximityMaxPct: 0.75,

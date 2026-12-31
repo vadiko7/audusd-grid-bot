@@ -100,14 +100,7 @@ describe("geometry", () => {
       if (m.strategy !== "accumulate") continue;
       assert.equal(m.proximityMult, 1.25, m.symbol);
       assert.equal(m.proximityMinPct, m.proximityMult * m.defaultSpacingPct, m.symbol);
-      const clock =
-        m.symbol === "ETH" || m.symbol === "BTC"
-          ? 90_000
-          : m.symbol === "XAU"
-            ? 4 * 60_000
-            : m.symbol === "NATGAS"
-              ? 15 * 60_000
-              : 30 * 60_000;
+      const clock = m.symbol === "ETH" || m.symbol === "BTC" || m.symbol === "XAU" || m.symbol === "NATGAS" ? 15 * 60_000 : 30 * 60_000;
       assert.equal(m.coolStallMs, clock, m.symbol);
     }
   });
@@ -3790,7 +3783,7 @@ describe("proximity leftovers", () => {
         orders: [],
       }),
     });
-    assert.equal(s.impulse, "none", "90s inside one level is the BTC cool");
+    assert.equal(s.impulse, "none", "15m inside one level is the BTC cool");
     assert.ok(s.orders.some((o) => o.holdUntilFill && o.side === "sell" && Math.abs(o.price - up) < 1));
     const buy = s.orders.find((o) => o.side === "buy" && !o.holdUntilFill && o.price < up);
     assert.ok(buy, "stall cool closes the impulse and the normal buy sits under the mark");

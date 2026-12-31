@@ -448,7 +448,7 @@ describe("engine cycle", () => {
     assert.equal(s.impulse, "buy");
   });
 
-  it("NATGAS: vanished sell at mark is a fill even if pos lags — do not re-sell the same TP", () => {
+  it("NATGAS: a vanished sell is not a fill until the position moves", () => {
     const s = createInitialState({ market: NATGAS, startingEquity: 10_000 });
     const last = 2.9465;
     s.lastFillPrice = last;
@@ -477,11 +477,9 @@ describe("engine cycle", () => {
         orders: [],
       }),
     });
-    assert.ok(Math.abs((s.lastFillPrice ?? 0) - tp) < 1e-6);
-    const nextSell = levelsFromAnchor(tp, NATGAS, NATGAS.defaultFactor).sell;
+    assert.equal(s.lastFillPrice, last, "position has not moved, so the vanished sell is not a fill yet");
     const sells = s.actions.filter((a) => a.type === "place" && a.side === "sell");
-    assert.ok(!sells.some((a) => Math.abs(a.price - tp) < 1e-6));
-    assert.ok(sells.every((a) => Math.abs(a.price - nextSell) < 1e-4 || a.price > tp));
+    assert.ok(!sells.some((a) => Math.abs(a.price - tp) < 1e-6), "do not sell that level again while the fill is still unknown");
   });
 
   it("pending sell that fills before live id is seen walks lastFill — no second sell at same TP", () => {
@@ -3939,7 +3937,7 @@ describe("order book survives restart", () => {
     assert.ok(!s.orderEvents.some((e) => e.event === "filled"));
   });
 
-  it("before a position baseline, a gone order that price traded through is a fill", () => {
+  it("before a position baseline, price through a gone order is not a fill", () => {
     const s = createInitialState({ market: GEV });
     restoreOrderLog(s, [journalRow({ id: "GEV-1000-2", exchangeId: "ex-9", side: "buy", price: 100, qty: 0.2 })]);
     step(s, {
@@ -3952,7 +3950,7 @@ describe("order book survives restart", () => {
         orders: [],
       }),
     });
-    assert.equal(s.orderLog.find((r) => r.id === "GEV-1000-2")?.status, "filled");
+    assert.notEqual(s.orderLog.find((r) => r.id === "GEV-1000-2")?.status, "filled");
   });
 
   it("a pending send that never landed is canceled, not left open", () => {

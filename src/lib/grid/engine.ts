@@ -437,6 +437,25 @@ function detectFills(state: EngineState): Fill[] {
   return fills;
 }
 
+function logFill(state: EngineState, fill: Fill): void {
+  pushLog(state, "fill", `fill ${fill.side.toUpperCase()} ${fill.price.toFixed(5)} × ${fill.qty.toFixed(1)}`, {
+    side: fill.side,
+    price: fill.price,
+    qty: fill.qty,
+  });
+}
+
+function countInferredFill(state: EngineState, order: GridOrder): void {
+  const fill: Fill = { orderId: order.id, side: order.side, price: order.price, qty: order.qty, ts: state.now };
+  state.fillsThisCycle.push(fill);
+  noteRealBuy(state, fill, isHoldOrder(order));
+  applyBuyLot(state, order.side, order.price, order.qty);
+}
+
+function movedWith(side: Side, delta: number, eps: number): boolean {
+  return (side === "sell" && delta < -eps) || (side === "buy" && delta > eps);
+}
+
 function applyFill(state: EngineState, fill: Fill) {
   const order = state.orders.find((o) => o.id === fill.orderId);
   if (order) closeOrderRecord(state, order, "filled", reducePnl(state, fill.side, fill.price, fill.qty));
@@ -474,11 +493,7 @@ function applyFill(state: EngineState, fill: Fill) {
   if (isAccumulate(state)) ratchetHighest(state, fill.price, "fill");
   noteRealBuy(state, fill, order ? isHoldOrder(order) : false);
   applyBuyLot(state, fill.side, fill.price, fill.qty);
-  pushLog(state, "fill", `fill ${fill.side.toUpperCase()} ${fill.price.toFixed(5)} × ${fill.qty.toFixed(1)}`, {
-    side: fill.side,
-    price: fill.price,
-    qty: fill.qty,
-  });
+  logFill(state, fill);
 }
 
 function journalGhosts(state: EngineState, prev: GridOrder[]): GridOrder[] {
@@ -536,6 +551,10 @@ function ensureJournalRows(state: EngineState) {
 }
 
 const goneWaiting = new WeakMap<EngineState, Array<GridOrder & { goneAt: number }>>();
+
+function waitingOnRung(state: EngineState, side: Side, price: number): boolean {
+  return (goneWaiting.get(state) ?? []).some((o) => o.side === side && sameRung(o.price, price, state.factor));
+}
 const bookThisPoll = new WeakMap<EngineState, GridOrder[]>();
 
 function ingestLive(state: EngineState, live: LiveAccount) {
@@ -590,16 +609,15 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     if (nextIds.has(order.id)) return false;
     if (cancelled.has(order.id) || state.cancelSentAt[order.id]) return false;
     if (isHoldOrder(order)) {
-      const posMoved = (order.side === "sell" && posDelta < -eps) || (order.side === "buy" && posDelta > eps);
+      const posMoved = movedWith(order.side, posDelta, eps);
       return posMoved;
     }
     if (order.id.startsWith("pending:")) {
       const onBook = liveOpen.some((o) => o.side === order.side && sameRung(o.price, order.price, state.factor));
       if (onBook) return false;
-      const posMoved =
-        (order.side === "sell" && posDelta < -eps) || (order.side === "buy" && posDelta > eps);
+      const posMoved = movedWith(order.side, posDelta, eps);
       const expired = state.now - order.placedAt > PENDING_MS;
-      if (posMoved || historyWouldHaveHit(state, order)) return true;
+      if (posMoved) return true;
       if (expired && injected.has(order.id)) return true;
       return false;
     }
@@ -625,34 +643,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     if (isHoldOrder(cand)) forgetOpenHold(state, cand);
     closeOrderRecord(state, cand, "filled", reducePnl(state, cand.side, cand.price, cand.qty));
     noteMissing(cand, `left the book, position ${prevSize} → ${nextSize}`);
-    const fill: Fill = {
-      orderId: cand.id,
-      side: cand.side,
-      price: cand.price,
-      qty: cand.qty,
-      ts: state.now,
-    };
-    state.fillsThisCycle.push(fill);
-    noteRealBuy(state, fill, isHoldOrder(cand));
-    applyBuyLot(state, fill.side, fill.price, fill.qty);
-  }
-  for (const o of vanished) {
-    if (filledIds.has(o.id) || isHoldOrder(o)) continue;
-    if (injected.has(o.id) && (hadBaseline || o.id.startsWith("pending:"))) continue;
-    if (!wouldHaveHit(o, state.mark, state.factor)) continue;
-    filledIds.add(o.id);
-    closeOrderRecord(state, o, "filled", reducePnl(state, o.side, o.price, o.qty));
-    noteMissing(o, "left the book and price traded through");
-    const fill: Fill = {
-      orderId: o.id,
-      side: o.side,
-      price: o.price,
-      qty: o.qty,
-      ts: state.now,
-    };
-    state.fillsThisCycle.push(fill);
-    noteRealBuy(state, fill, isHoldOrder(o));
-    applyBuyLot(state, fill.side, fill.price, fill.qty);
+    countInferredFill(state, cand);
   }
   if (state.fillsThisCycle.length) {
     const moved = Math.abs(nextSize - prevSize);
@@ -672,11 +663,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
       if (isAccumulate(state)) ratchetHighest(state, latest.price, "fill");
     }
     for (const fill of state.fillsThisCycle) {
-      pushLog(state, "fill", `fill ${fill.side.toUpperCase()} ${fill.price.toFixed(5)} × ${fill.qty.toFixed(1)}`, {
-        side: fill.side,
-        price: fill.price,
-        qty: fill.qty,
-      });
+      logFill(state, fill);
     }
   }
   state.unackedPosDelta = Math.abs(budget) < 0.05 ? 0 : budget;
@@ -835,21 +822,6 @@ function markProxPct(state: EngineState): number {
   return proximityPct(state.spacingPct, state.config.market);
 }
 
-function wouldHaveHit(order: GridOrder, mark: number, factor: number): boolean {
-  if (!(mark > 0) || !(order.price > 0)) return false;
-  if (order.side === "sell") {
-    if (mark + 1e-12 >= order.price) return true;
-    return stepsAway(order.price, mark, factor) < 0.25;
-  }
-  if (mark - 1e-12 <= order.price) return true;
-  return stepsAway(order.price, mark, factor) < 0.25;
-}
-
-function historyWouldHaveHit(state: EngineState, order: GridOrder): boolean {
-  if (wouldHaveHit(order, state.mark, state.factor)) return true;
-  return state.markHistory.some((t) => t.t >= order.placedAt - 1 && wouldHaveHit(order, t.p, state.factor));
-}
-
 const PENDING_MS = 45_000;
 
 /** Full levels the leg actually cleared. 3.67 → 3. The fraction is not a bunch. */
@@ -922,6 +894,9 @@ type PlaceOpts = {
 };
 
 function gateCandidate(state: EngineState, side: Side, target: number, opts: PlaceOpts = {}): GateFail | null {
+  if (waitingOnRung(state, side, target)) {
+    return { reason: `waiting to see if the ${side} at this level filled` };
+  }
   if (!state.config.armed) return { reason: "disarmed" };
   if (state.accountSource === "none") return { reason: "no live account" };
   if (state.pauseNewOpens) {
@@ -1038,10 +1013,9 @@ function expectedFillPnl(state: EngineState, side: Side, price: number, qty: num
   if (Math.abs(pos) < 1e-9 || entry <= 0 || isFlat(state)) {
     return { pnl: 0, kind: "open", note: `open ${side} from flat` };
   }
-  const reducing = (pos < 0 && side === "buy") || (pos > 0 && side === "sell");
+  const reducing = closesPosition(state, side);
   if (reducing) {
-    const closeQty = Math.min(qty, Math.abs(pos));
-    const pnl = pos < 0 ? (entry - price) * closeQty : (price - entry) * closeQty;
+    const pnl = closePnl(state, side, price, qty);
     const sign = pnl >= 0 ? "+" : "";
     return {
       pnl,
@@ -1144,31 +1118,38 @@ function rememberOrder(state: EngineState, order: GridOrder, why: string, reduce
   pushOrderEvent(state, rec, "place");
 }
 
-function orderRecordOf(state: EngineState, order: GridOrder): OrderRecord | undefined {
-  if (order.journalId) {
-    const hit = state.orderLog.find((r) => r.id === order.journalId && r.status === "open");
-    if (hit) return hit;
-  }
+function openOnRung(
+  state: EngineState,
+  side: Side,
+  price: number,
+  ok: (row: OrderRecord) => boolean,
+): OrderRecord | undefined {
+  const symbol = state.config.market.symbol;
   return [...state.orderLog]
     .reverse()
     .find(
       (r) =>
         r.status === "open" &&
-        r.symbol === state.config.market.symbol &&
-        r.side === order.side &&
-        sameRung(r.price, order.price, state.factor) &&
-        (rowIsPlaceholder(r) || r.exchangeId === order.id),
+        r.symbol === symbol &&
+        r.side === side &&
+        sameRung(r.price, price, state.factor) &&
+        ok(r),
     );
+}
+
+function orderRecordOf(state: EngineState, order: GridOrder): OrderRecord | undefined {
+  if (order.journalId) {
+    const hit = state.orderLog.find((r) => r.id === order.journalId && r.status === "open");
+    if (hit) return hit;
+  }
+  return openOnRung(state, order.side, order.price, (r) => rowIsPlaceholder(r) || r.exchangeId === order.id);
 }
 
 function reducePnl(state: EngineState, side: Side, price: number, qty: number): number | null {
   const pos = state.position;
   if (Math.abs(pos.size) < 1e-9 || !(pos.entry > 0)) return null;
-  const reducing = (pos.size < 0 && side === "buy") || (pos.size > 0 && side === "sell");
-  if (!reducing) return null;
-  const closeQty = Math.min(Math.abs(pos.size), qty);
-  const pnl = pos.size < 0 ? (pos.entry - price) * closeQty : (price - pos.entry) * closeQty;
-  return Number(pnl.toFixed(2));
+  if (!closesPosition(state, side)) return null;
+  return Number(closePnl(state, side, price, qty).toFixed(2));
 }
 
 function closeOrderRecord(
@@ -1217,16 +1198,7 @@ function openJournalFor(state: EngineState, order: GridOrder): OrderRecord | und
     (r) => r.status === "open" && r.symbol === symbol && r.exchangeId === order.id,
   );
   if (byEx) return byEx;
-  return [...state.orderLog]
-    .reverse()
-    .find(
-      (r) =>
-        r.status === "open" &&
-        r.symbol === symbol &&
-        r.side === order.side &&
-        sameRung(r.price, order.price, state.factor) &&
-        rowIsPlaceholder(r),
-    );
+  return openOnRung(state, order.side, order.price, (r) => rowIsPlaceholder(r));
 }
 
 function carryJournal(state: EngineState, prev: GridOrder[], order: GridOrder): GridOrder {
@@ -1764,14 +1736,35 @@ function cleanInvalid(state: EngineState) {
 function isPlusPackOrder(state: EngineState, order: GridOrder): boolean {
   const pack = state.plusPack;
   if (!pack) return false;
-  const ticketsFilled = Math.floor(pack.filled + 1e-9);
-  if (!pack.bought && order.side === "buy" && sameRung(order.price, pack.buyPrice, state.factor)) return true;
-  if (pack.bought && pack.filled + 1e-9 < pack.tickets && order.side === "buy" && sameRung(order.price, pack.buyPrice, state.factor)) return true;
-  if (pack.bought && pack.sold < ticketsFilled && order.side === "sell") {
+  const filled = ticketsIn(pack);
+  const buyStillOpen = !pack.bought || pack.filled + 1e-9 < pack.tickets;
+  if (order.side === "buy" && buyStillOpen && sameRung(order.price, pack.buyPrice, state.factor)) return true;
+  if (pack.bought && pack.sold < filled && order.side === "sell") {
     const px = pack.sellPrices[pack.sold] ?? 0;
     return px > 0 && sameRung(order.price, px, state.factor);
   }
   return false;
+}
+
+function filledPackBuy(state: EngineState, buyPrice: number): boolean {
+  return state.lastFillSide === "buy" && state.lastFillPrice != null && sameRung(state.lastFillPrice, buyPrice, state.factor);
+}
+
+function ticketsIn(pack: NonNullable<EngineState["plusPack"]>): number {
+  return Math.floor(pack.filled + 1e-9);
+}
+
+function markPackBought(pack: NonNullable<EngineState["plusPack"]>): void {
+  pack.bought = true;
+  if (pack.filled < 0.5) pack.filled = pack.tickets;
+}
+
+function clearPackOrders(state: EngineState, why: string): void {
+  for (const order of [...state.orders]) {
+    if (!isPlusPackOrder(state, order)) continue;
+    dropOrder(state, order, why);
+  }
+  state.orders = state.orders.filter((o) => !isPlusPackOrder(state, o));
 }
 
 /** A filled buy already sits under the sell three levels above this pack buy. */
@@ -1809,30 +1802,36 @@ function plusTickets(state: EngineState): number {
   return 3;
 }
 
-function placePlusBuy(state: EngineState, price: number, tickets: number, why: string) {
-  const ticket = state.config.orderNotional;
-  const usd = Math.max(1, tickets) * ticket;
+/** One pack order. A buy is the whole ladder. A sell is one ticket, reduce-only. */
+function placePackOrder(state: EngineState, side: Side, price: number, tickets: number, why: string): void {
   const m = state.config.market;
-  placeLimit(state, "buy", price, why, {
-    qty: baseQty(price, usd, m.sizeDecimals),
-    notionalUsd: usd,
+  const ticket = state.config.orderNotional;
+  const shared = {
     rungOnly: true,
     allowExtra: true,
     allowStackedHold: true,
-    ignoreJustFilled: true,
-    atMark: true,
-    escapeCap: true,
     allowImpulse: true,
-  });
+    escapeCap: true,
+  };
+  if (side === "buy") {
+    const usd = Math.max(1, tickets) * ticket;
+    placeLimit(state, "buy", price, why, {
+      ...shared,
+      qty: baseQty(price, usd, m.sizeDecimals),
+      notionalUsd: usd,
+      ignoreJustFilled: true,
+      atMark: true,
+    });
+    return;
+  }
+  const qty = roundQty(Math.min(baseQty(price, ticket, m.sizeDecimals), state.position.size), m.sizeDecimals);
+  if (!meetsExchangeMins(state, qty, price)) return;
+  placeLimit(state, "sell", price, why, { ...shared, qty, reduceOnly: true, closePlus: true });
 }
 
 function releasePlusPack(state: EngineState, why: string) {
   if (!state.plusPack) return;
-  for (const order of [...state.orders]) {
-    if (!isPlusPackOrder(state, order)) continue;
-    dropOrder(state, order, why);
-  }
-  state.orders = state.orders.filter((o) => !isPlusPackOrder(state, o));
+  clearPackOrders(state, why);
   state.plusPack = null;
   pushLog(state, "info", why);
 }
@@ -1872,7 +1871,7 @@ function noteRealBuy(state: EngineState, fill: Fill, bunch: boolean) {
 
 function placePlusSells(state: EngineState) {
   const pack = state.plusPack;
-  if (!pack || !pack.bought || pack.sold >= Math.floor(pack.filled + 1e-9)) return;
+  if (!pack || !pack.bought || pack.sold >= ticketsIn(pack)) return;
   if (state.impulse === "buy") return;
   let px = pack.sellPrices[pack.sold];
   if (!(px > 0)) return;
@@ -1886,18 +1885,32 @@ function placePlusSells(state: EngineState) {
     pack.sellPrices[pack.sold] = px;
   }
   if (state.orders.some((o) => o.side === "sell" && sameRung(o.price, px, state.factor))) return;
-  const qty = roundQty(Math.min(baseQty(px, state.config.orderNotional, m.sizeDecimals), state.position.size), m.sizeDecimals);
-  if (!meetsExchangeMins(state, qty, px)) return;
-  placeLimit(state, "sell", px, `plus-pack sell ${pack.sold + 1}/${pack.tickets}`, {
-    qty,
-    reduceOnly: true,
-    closePlus: true,
-    rungOnly: true,
-    allowExtra: true,
-    allowStackedHold: true,
-    allowImpulse: true,
-    escapeCap: true,
-  });
+  placePackOrder(state, "sell", px, 1, `plus-pack sell ${pack.sold + 1}/${pack.tickets}`);
+}
+
+function packSellsAbove(state: EngineState, buyPrice: number, tickets: number): number[] {
+  const decimals = state.config.market.priceDecimals;
+  const sellPrices: number[] = [];
+  let px = buyPrice;
+  for (let i = 0; i < tickets; i++) {
+    px = upLevel(px, state.factor, decimals);
+    sellPrices.push(px);
+  }
+  return sellPrices;
+}
+
+function buyOnRung(state: EngineState, price: number): boolean {
+  return state.orders.some((o) => o.side === "buy" && sameRung(o.price, price, state.factor));
+}
+
+function buyAlreadyNear(state: EngineState, price: number): boolean {
+  return state.orders.some(
+    (o) => isMineOrder(o) && o.side === "buy" && stepsAway(o.price, price, state.factor) < 1 - 1e-9,
+  );
+}
+
+function aboveLastSell(state: EngineState, price: number): boolean {
+  return state.lastFillSide === "sell" && (state.lastFillPrice ?? 0) > 0 && price > state.lastFillPrice!;
 }
 
 /** One ticket at the market. The next ticket waits until that one fills, and the pack stops at 4. */
@@ -1909,16 +1922,7 @@ function syncPlusPack(state: EngineState): void {
   }
   const ticket = state.config.orderNotional;
   const packNow = state.plusPack;
-  if (
-    packNow &&
-    !packNow.bought &&
-    state.lastFillSide === "buy" &&
-    state.lastFillPrice != null &&
-    sameRung(state.lastFillPrice, packNow.buyPrice, state.factor)
-  ) {
-    packNow.bought = true;
-    if (packNow.filled < 0.5) packNow.filled = packNow.tickets;
-  }
+  if (packNow && !packNow.bought && filledPackBuy(state, packNow.buyPrice)) markPackBought(packNow);
   const covered = coversThreeUp(state, roundPrice(state.mark, state.config.market.priceDecimals));
   // A filled buy already under the +3 sell means the pack is not missing. Its own fill still has to be sold.
   if (state.plusPack && covered && !state.plusPack.bought) {
@@ -1929,59 +1933,39 @@ function syncPlusPack(state: EngineState): void {
   const pack = state.plusPack;
   if (pack) {
     if (!pack.bought && pack.openedAt > 0 && state.now - pack.openedAt >= 30 * 60_000 && state.mark < pack.buyPrice) {
-      for (const order of [...state.orders]) {
-        if (!isPlusPackOrder(state, order)) continue;
-        dropOrder(state, order, "ticket 30m — new mark");
-      }
-      state.orders = state.orders.filter((o) => !isPlusPackOrder(state, o));
+      clearPackOrders(state, "ticket 30m — new mark");
       const m = state.config.market;
       const buyPrice = roundPrice(state.mark, m.priceDecimals);
-      const sellPrices: number[] = [];
-      let px = buyPrice;
-      for (let i = 0; i < pack.tickets; i++) {
-        px = upLevel(px, state.factor, m.priceDecimals);
-        sellPrices.push(px);
-      }
       pack.buyPrice = buyPrice;
-      pack.sellPrices = sellPrices;
+      pack.sellPrices = packSellsAbove(state, buyPrice, pack.tickets);
       pack.openedAt = state.now;
-      placePlusBuy(state, buyPrice, pack.tickets, "plus-pack 3 lvl at new mark");
+      placePackOrder(state, "buy", buyPrice, pack.tickets, "plus-pack 3 lvl at new mark");
       pushLog(state, "info", `plus-pack unfilled 30m — buy moved to ${buyPrice.toFixed(m.priceDecimals)}`);
       return;
     }
-    if (
-      !pack.bought &&
-      pack.openedAt > 0 &&
-      state.lastFillSide === "buy" &&
-      (state.lastFillAt ?? 0) >= pack.openedAt &&
-      state.lastFillPrice != null &&
-      sameRung(state.lastFillPrice, pack.buyPrice, state.factor)
-    ) {
-      pack.bought = true;
-      if (pack.filled < 0.5) pack.filled = pack.tickets;
+    if (!pack.bought && pack.openedAt > 0 && (state.lastFillAt ?? 0) >= pack.openedAt && filledPackBuy(state, pack.buyPrice)) {
+      markPackBought(pack);
     }
-    if (pack.sold >= pack.tickets || (pack.bought && pack.sold >= Math.floor(pack.filled + 1e-9) && pack.sold >= pack.tickets)) {
+    if (pack.sold >= pack.tickets) {
       releasePlusPack(state, "plus-pack done — sold one by one");
       return;
     }
     if (
       pack.bought &&
-      pack.sold >= Math.floor(pack.filled + 1e-9) &&
+      pack.sold >= ticketsIn(pack) &&
       pack.sold >= 1 &&
       pack.filled + 1e-9 >= pack.tickets &&
-      !state.orders.some((o) => o.side === "buy" && sameRung(o.price, pack.buyPrice, state.factor))
+      !buyOnRung(state, pack.buyPrice)
     ) {
       releasePlusPack(state, "plus-pack done — sold what was really bought");
       return;
     }
     if (!pack.bought && plusTickets(state) >= 3 && state.impulse === "none" && !upLegOpen(state)) {
-      const restingBuy = state.orders.some((o) => o.side === "buy" && sameRung(o.price, pack.buyPrice, state.factor));
-      const nearBuy = state.orders.some(
-        (o) => isMineOrder(o) && o.side === "buy" && stepsAway(o.price, pack.buyPrice, state.factor) < 1 - 1e-9,
-      );
-      const aboveLastSell = state.lastFillSide === "sell" && (state.lastFillPrice ?? 0) > 0 && pack.buyPrice > state.lastFillPrice!;
-      if (!restingBuy && !nearBuy && !aboveLastSell) {
-        placePlusBuy(state, pack.buyPrice, pack.tickets, "plus-pack 3 lvl at market");
+      const restingBuy = buyOnRung(state, pack.buyPrice);
+      const nearBuy = buyAlreadyNear(state, pack.buyPrice);
+      const blocked = aboveLastSell(state, pack.buyPrice);
+      if (!restingBuy && !nearBuy && !blocked) {
+        placePackOrder(state, "buy", pack.buyPrice, pack.tickets, "plus-pack 3 lvl at market");
       }
     }
     if (pack.bought) placePlusSells(state);
@@ -1993,16 +1977,11 @@ function syncPlusPack(state: EngineState): void {
   const m = state.config.market;
   const buyPrice = roundPrice(state.mark, m.priceDecimals);
   if (coversThreeUp(state, buyPrice)) return;
-  if (state.lastFillSide === "sell" && (state.lastFillPrice ?? 0) > 0 && buyPrice > state.lastFillPrice!) return;
-  if (state.orders.some((o) => isMineOrder(o) && o.side === "buy" && stepsAway(o.price, buyPrice, state.factor) < 1 - 1e-9)) return;
-  const sellPrices: number[] = [];
-  let px = buyPrice;
-  for (let i = 0; i < n; i++) {
-    px = upLevel(px, state.factor, m.priceDecimals);
-    sellPrices.push(px);
-  }
+  if (aboveLastSell(state, buyPrice)) return;
+  if (buyAlreadyNear(state, buyPrice)) return;
+  const sellPrices = packSellsAbove(state, buyPrice, n);
   state.plusPack = { buyPrice, tickets: n, sellPrices, openedAt: state.now, bought: false, filled: 0, sold: 0 };
-  placePlusBuy(state, buyPrice, n, "plus-pack 3 lvl at market");
+  placePackOrder(state, "buy", buyPrice, n, "plus-pack 3 lvl at market");
   pushLog(state, "info", `plus-pack buy ${n} × $${ticket} at ${buyPrice.toFixed(m.priceDecimals)} — missing buy, so a sell can sit above`);
 }
 
@@ -2221,6 +2200,16 @@ function renewStallOnNewLevel(state: EngineState): boolean {
   return true;
 }
 
+/** The leg is over. Remember its size and the level the next bunch counts from. */
+function finishLeg(state: EngineState): void {
+  state.lastLegPct = Number(Math.max(state.lastLegPct, impulseMovePct(state)).toFixed(3));
+  if (state.impulse === "buy" || state.impulse === "sell") state.lastLegSide = state.impulse;
+  noteImpulsePct(state, true);
+  state.impulseAnchor = state.mark;
+  state.impulseLegOrigin = countLegOrigin(state);
+  state.legGridFill = null;
+}
+
 function updateImpulse(state: EngineState, input: StepInput) {
   state.impulseStarted = false;
   state.impulseSwitched = false;
@@ -2303,15 +2292,10 @@ function updateImpulse(state: EngineState, input: StepInput) {
   if (resolved.impulse !== state.impulse) {
     if (switchTo) {
       const finished = state.impulse;
-      state.lastLegPct = Number(Math.max(state.lastLegPct, impulseMovePct(state)).toFixed(3));
-      if (finished === "buy" || finished === "sell") state.lastLegSide = finished;
-      noteImpulsePct(state, true);
+      finishLeg(state);
       const turn = state.impulseExtreme ?? state.mark;
       state.impulseSwitched = true;
       state.impulseCooledFrom = finished === "buy" || finished === "sell" ? finished : null;
-      state.impulseAnchor = state.mark;
-      state.impulseLegOrigin = countLegOrigin(state);
-      state.legGridFill = null;
       state.impulseTurn = turn;
       rememberCampaign(state, switchTo, turn > 0 ? turn : state.mark, state.mark);
       state.impulseOrigin = turn > 0 ? turn : state.mark;
@@ -2325,9 +2309,7 @@ function updateImpulse(state: EngineState, input: StepInput) {
         `${was} impulse switch → ${dir} — one bunch now (giveback ${resolved.retracePct.toFixed(3)}%)`,
       );
     } else if (resolved.impulse === "none") {
-      state.lastLegPct = Number(Math.max(state.lastLegPct, impulseMovePct(state)).toFixed(3));
-      if (state.impulse === "buy" || state.impulse === "sell") state.lastLegSide = state.impulse;
-      noteImpulsePct(state, true);
+      finishLeg(state);
       const finished = legName(state.impulse);
       const how =
         coolWhy === "stall"
@@ -2335,9 +2317,6 @@ function updateImpulse(state: EngineState, input: StepInput) {
           : `giveback ${resolved.retracePct.toFixed(3)}% — one level is ${state.spacingPct}%`;
       state.impulseJustCooled = true;
       state.impulseCooledFrom = state.impulse;
-      state.impulseAnchor = state.mark;
-      state.impulseLegOrigin = countLegOrigin(state);
-      state.legGridFill = null;
       state.impulseTurn = state.impulseExtreme;
       resetStall(state);
       pushLog(state, "impulse", `${finished} impulse cool — ${how} — one bunch at the mark, no flip`);
@@ -2680,13 +2659,13 @@ function mergeNearBunch(
       !near.includes(old) &&
       !shouldLeaveBunch(state, side, old.price) &&
       !withinSpacingPct(state, old.price, state.mark) &&
-      tradedThroughOrder(side, old.price, state.impulseLegOrigin, state.impulseTurn, state.mark),
+      tradedThisLeg(state, side, old.price, state.mark),
   );
   let price = freshPrice;
   let qty = freshQty;
   for (const old of near) {
     qty += old.qty;
-    if (tradedThroughOrder(side, old.price, state.impulseLegOrigin, state.impulseTurn, state.mark)) continue;
+    if (tradedThisLeg(state, side, old.price, state.mark)) continue;
     if (!restsBeyondMarket(side, old.price, state.mark)) continue;
     if (Math.abs(old.price - state.mark) > Math.abs(price - state.mark) + 1e-12) price = old.price;
   }
@@ -2709,7 +2688,7 @@ function dropOtherBotOrders(state: EngineState, why: string, endPrice: number, k
     if (shouldLeaveBunch(state, order.side, order.price)) continue;
     const replaced =
       withinSpacingPct(state, order.price, endPrice) ||
-      tradedThroughOrder(order.side, order.price, state.impulseLegOrigin, state.impulseTurn, endPrice);
+      tradedThisLeg(state, order.side, order.price, endPrice);
     if (!replaced) continue;
     takeOff(state, order, why);
   }
@@ -2746,6 +2725,10 @@ function snapshotHolds(state: EngineState): OpenHold[] {
 }
 
 /** Result of the leg. Ended up trades sells. Ended down trades buys. A buy at or above the mark fills immediately, so it is already traded and cannot be put back. A sell at or below the mark is the same. */
+function tradedThisLeg(state: EngineState, side: Side, price: number, mark: number): boolean {
+  return tradedThroughOrder(side, price, state.impulseLegOrigin, state.impulseTurn, mark);
+}
+
 function tradedThroughOrder(
   side: Side,
   price: number,
@@ -2764,13 +2747,21 @@ function tradedThroughOrder(
   return extreme > start + 1e-12;
 }
 
+/** A sell closes a long. A buy closes a short. */
+function closesPosition(state: EngineState, side: Side): boolean {
+  const size = state.position.size;
+  return (size > 0 && side === "sell") || (size < 0 && side === "buy");
+}
+
+function closePnl(state: EngineState, side: Side, price: number, qty: number): number {
+  const entry = state.position.entry;
+  const closeQty = Math.min(qty, Math.abs(state.position.size));
+  return (side === "buy" ? entry - price : price - entry) * closeQty;
+}
+
 /** A sell closes a long. A buy closes a short. An accumulate book never opens a sell. */
 function closingReduce(state: EngineState, side: Side): boolean {
-  return (
-    (state.position.size > 0 && side === "sell") ||
-    (state.position.size < 0 && side === "buy") ||
-    (isAccumulate(state) && side === "sell")
-  );
+  return closesPosition(state, side) || (isAccumulate(state) && side === "sell");
 }
 
 /** A reducing close cannot be bigger than the position. */
@@ -2784,7 +2775,7 @@ function putBackUnreached(state: EngineState, saved: OpenHold[], endPrice: numbe
   const m = state.config.market;
   for (const ticket of saved) {
     const same = ticket.side === freshSide;
-    if (same && tradedThroughOrder(ticket.side, ticket.price, state.impulseLegOrigin, state.impulseTurn, endPrice)) continue;
+    if (same && tradedThisLeg(state, ticket.side, ticket.price, endPrice)) continue;
     if (same && (!(endPrice > 0) || withinSpacingPct(state, ticket.price, endPrice))) continue;
     if (state.orders.some((o) => o.side === ticket.side && sameRung(o.price, ticket.price, state.factor))) continue;
     const reducing = closingReduce(state, ticket.side);

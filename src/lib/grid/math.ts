@@ -37,17 +37,34 @@ export function tpFactorOf(market: MarketProfile, entryFactor: number): number {
   return market.tpFactor && market.tpFactor > 1 ? market.tpFactor : entryFactor;
 }
 
+/** The take-profit side uses 1.1. A long's sell, a short's buy. The entry side uses one level. */
+function stepFactor(market: MarketProfile, entryFactor: number, side: "buy" | "sell"): number {
+  const tp = side === "sell" ? market.prefer === "long" : market.prefer !== "long";
+  return tp ? tpFactorOf(market, entryFactor) : entryFactor;
+}
+
 export function levelsFromAnchor(
   anchor: number,
   market: MarketProfile,
   entryFactor: number,
 ): { sell: number; buy: number } {
   const d = market.priceDecimals;
-  const tpF = tpFactorOf(market, entryFactor);
-  if (market.prefer === "long") {
-    return { buy: downLevel(anchor, entryFactor, d), sell: upLevel(anchor, tpF, d) };
-  }
-  return { sell: upLevel(anchor, entryFactor, d), buy: downLevel(anchor, tpF, d) };
+  return {
+    buy: downLevel(anchor, stepFactor(market, entryFactor, "buy"), d),
+    sell: upLevel(anchor, stepFactor(market, entryFactor, "sell"), d),
+  };
+}
+
+/** The center that this ±1 was placed from. A buy steps up. A sell steps down. */
+export function centerFromLevel(
+  price: number,
+  side: "buy" | "sell",
+  market: MarketProfile,
+  entryFactor: number,
+): number {
+  const factor = stepFactor(market, entryFactor, side);
+  const d = market.priceDecimals;
+  return side === "buy" ? upLevel(price, factor, d) : downLevel(price, factor, d);
 }
 
 export function proximityPct(spacingPct: number, market: MarketProfile = AUDUSD): number {

@@ -2295,6 +2295,7 @@ describe("SPCX accumulate", () => {
       "the open bunch level is counted as the fill",
     );
     assert.ok(s.lastFillPrice != null && Math.abs(s.lastFillPrice - level4) < 0.02, `level 4 counts as filled, got ${s.lastFillPrice}`);
+    assert.equal(s.lastFillSide, "sell", "the unfilled switch bunch keeps its sell side");
     assert.ok(!s.orders.some((o) => o.holdUntilFill && Math.abs(o.price - back) < 0.05), "no new bunch for a short switch");
     assert.ok(s.orders.some((o) => o.holdUntilFill && o.side === "sell"), "the unfilled bunch stays");
     const buyAt = downLevel(level4, SPCX.defaultFactor, SPCX.priceDecimals);

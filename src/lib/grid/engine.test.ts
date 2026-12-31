@@ -1702,7 +1702,7 @@ describe("SPCX accumulate", () => {
       });
     step(s, { now: 10_000, mark: 392.3, live: live(392.3, [stale]) });
     assert.equal(s.impulse, "buy");
-    assert.ok(!s.orders.some((o) => o.id === "stale-buy"), "the up impulse takes the buy off");
+    assert.ok(s.orders.some((o) => o.id === "stale-buy"), "the up leg keeps its unfilled buy bunch");
     step(s, { now: 12_000, mark: 388.5, live: live(388.5) });
     assert.equal(s.impulse, "none");
     const buy = s.orders.find((o) => o.side === "buy" && o.holdUntilFill && Math.abs(o.price - 382.31) < 0.05);
@@ -1786,6 +1786,43 @@ describe("SPCX accumulate", () => {
     );
     const sell = s.orders.find((o) => o.holdUntilFill && o.side === "sell");
     assert.ok(sell && Math.abs(sell.price - 142.4) < 0.05, "the cool still places its sell");
+  });
+
+  it("an up leg keeps buys and a sell 5 levels up; a down leg keeps sells and a buy 5 levels down", () => {
+    const s = createInitialState({ market: SPCX, startingEquity: 8000 });
+    s.lastFillPrice = 140;
+    s.lastFillAt = 1;
+    s.position = { size: 4, entry: 138 };
+    setArmed(s, true);
+    const live = (mark: number, orders: GridOrder[]) =>
+      liveAccount({
+        equity: 8000,
+        position: { size: 4, entry: 138 },
+        positionNotional: 4 * mark,
+        orders,
+      });
+    const buy = { id: "near-buy", side: "buy" as const, price: 141, qty: 0.17, notional: 24, placedAt: 1, mine: true, holdUntilFill: true };
+    const nearSell = { id: "near-sell", side: "sell" as const, price: 142.2, qty: 0.17, notional: 24, placedAt: 1, mine: true, holdUntilFill: true };
+    const farSell = { id: "far-sell", side: "sell" as const, price: 146, qty: 0.17, notional: 25, placedAt: 1, mine: true, holdUntilFill: true };
+    step(s, { now: 10_000, mark: 142, live: live(142, [buy, nearSell, farSell]) });
+    assert.equal(s.impulse, "buy");
+    assert.ok(s.orders.some((o) => o.id === "near-buy"), "up leg keeps the unfilled buy");
+    assert.ok(s.orders.some((o) => o.id === "far-sell"), "a sell 5 levels above stays");
+    assert.ok(!s.orders.some((o) => o.id === "near-sell"), "a nearer sell is parked");
+    assert.ok(s.openHolds.some((t) => t.parked && t.side === "sell" && Math.abs(t.price - 142.2) < 0.05));
+    const downSell = { id: "down-sell", side: "sell" as const, price: 137, qty: 0.17, notional: 24, placedAt: 1, mine: true, holdUntilFill: true };
+    const nearBuy = { id: "down-near-buy", side: "buy" as const, price: 135, qty: 0.18, notional: 24, placedAt: 1, mine: true, holdUntilFill: true };
+    const farBuy = { id: "down-far-buy", side: "buy" as const, price: 130, qty: 0.19, notional: 25, placedAt: 1, mine: true, holdUntilFill: true };
+    const down = createInitialState({ market: SPCX, startingEquity: 8000 });
+    down.lastFillPrice = 140;
+    down.lastFillAt = 1;
+    down.position = { size: 4, entry: 138 };
+    setArmed(down, true);
+    step(down, { now: 10_000, mark: 136, live: live(136, [downSell, nearBuy, farBuy]) });
+    assert.equal(down.impulse, "sell");
+    assert.ok(down.orders.some((o) => o.id === "down-sell"), "down leg keeps the unfilled sell");
+    assert.ok(down.orders.some((o) => o.id === "down-far-buy"), "a buy 5 levels below stays");
+    assert.ok(!down.orders.some((o) => o.id === "down-near-buy"), "a nearer buy is parked");
   });
 
   it("unreached order is put back and a new bunch opens at the price that was reached", () => {

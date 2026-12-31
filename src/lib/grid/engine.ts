@@ -3184,10 +3184,23 @@ function foldCloseCrossed(state: EngineState): void {
   }
 }
 
-/** Impulse start takes near bunches off the book. A bunch 5 levels out stays until the mark is within 2. */
+/** The leg keeps its own unfilled bunches. The other side stays only at 5 levels or more. */
+function legKeepsBunch(state: EngineState, side: Side): boolean {
+  if (state.impulse === "buy") return side === "buy";
+  if (state.impulse === "sell") return side === "sell";
+  return false;
+}
+
+/** Impulse start. Up-leg keeps every buy bunch and a sell that is 5 levels above. Down-leg keeps every sell bunch and a buy that is 5 levels below. A nearer bunch on the other side comes off until the leg ends. */
 function parkLiveHolds(state: EngineState) {
   for (const order of [...state.orders]) {
     if (!isMineOrder(order) || !isHoldOrder(order)) continue;
+    if (legKeepsBunch(state, order.side)) {
+      const kept = rememberOpenHold(state, order);
+      kept.parked = false;
+      kept.leave = false;
+      continue;
+    }
     if (shouldLeaveBunch(state, order.side, order.price)) {
       const ticket = rememberOpenHold(state, order);
       ticket.parked = false;

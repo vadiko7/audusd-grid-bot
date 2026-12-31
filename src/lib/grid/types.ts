@@ -29,6 +29,8 @@ export type GridOrder = {
   journalId?: string;
   /** Up-impulse probe. Stays until fill — a cool must not merge it just because it sits one step from the high. */
   impulseProbe?: boolean;
+  /** The filled piece of a partial ±1, sold or bought back at the last full level. */
+  partialHedge?: boolean;
 };
 
 export type OpenHold = {
@@ -48,6 +50,15 @@ export type OpenHold = {
 export type Position = {
   size: number;
   entry: number;
+};
+
+export type PartialClip = {
+  id: string;
+  side: Side;
+  price: number;
+  filledQty: number;
+  filledUsd: number;
+  hedgeId: string | null;
 };
 
 export type Fill = {
@@ -202,7 +213,6 @@ export type EngineState = {
   stallHeldMs: number | null;
   /** One-ticket reduce-only sell placed because the buy cap blocked a dump buy. */
   relief: { qty: number; baselinePos: number; price: number } | null;
-  /** One 3-ticket buy when a sell above has no buy under it. Not used to fill the sleeve. */
   plusPack: {
     buyPrice: number;
     tickets: number;
@@ -212,6 +222,8 @@ export type EngineState = {
     filled: number;
     sold: number;
   } | null;
+  /** A ±1 that has started to fill. The filled piece is hedged at the last full level until one of them completes. */
+  partialClip: PartialClip | null;
   foreignMargin: number;
   /** Long notional of every book. 0 means this book only. Equity ×3 is the account cap. */
   portfolioUsedUsd: number;

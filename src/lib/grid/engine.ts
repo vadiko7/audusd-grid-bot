@@ -135,6 +135,7 @@ export function createInitialState(config: Partial<EngineConfig> = {}): EngineSt
     stallHeldMs: null,
     relief: null,
     plusPack: null,
+    partialClip: null,
     foreignMargin: 0,
     portfolioUsedUsd: 0,
     buyTickets: 0,
@@ -486,7 +487,7 @@ function applyFill(state: EngineState, fill: Fill) {
   state.orders = state.orders.filter((o) => o.id !== fill.orderId);
   if (order && isHoldOrder(order)) forgetOpenHold(state, order);
   // A bunch is not a grid fill. The ±1 stays on the full levels from the cool.
-  if (!order || !isHoldOrder(order)) {
+  if (!order || (!isHoldOrder(order) && !order.partialHedge)) {
     noteGridFill(state, fill.price, fill.side, fill.ts);
     noteLegKeptFill(state, order, fill.side, fill.price);
   }
@@ -603,6 +604,7 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     state.unackedPosDelta += posDelta;
   }
   state.positionTracked = true;
+  notePartialShrink(state, prev, liveOpen, posDelta);
   const eps = 1e-6;
   const vanished = tracked.filter((order) => {
     if (!isMineOrder(order)) return false;
@@ -649,8 +651,9 @@ function ingestLive(state: EngineState, live: LiveAccount) {
     const moved = Math.abs(nextSize - prevSize);
     const gridFills = state.fillsThisCycle.filter((f) => {
       const src = tracked.find((o) => o.id === f.orderId);
-      if (src && isHoldOrder(src)) return false;
+      if (src && (isHoldOrder(src) || src.partialHedge)) return false;
       const rec = state.orderLog.find((r) => r.exchangeId === f.orderId || r.id === f.orderId);
+      if (rec?.why === "partial opposite") return false;
       return !rec || !/impulse-cool bunch|impulse-switch bunch|restore unreached|recuperate|one lvl bunch|cap-relief|spacing sum bunch|sum crossed bunch/.test(rec.why);
     });
     if (gridFills.length) {
@@ -791,7 +794,16 @@ function applyHoldFlags(state: EngineState, prev: GridOrder[], next: GridOrder[]
     const prevProbe = prev.find(
       (p) => p.impulseProbe && p.side === carried.side && (p.id === carried.id || sameRung(p.price, carried.price, state.factor)),
     );
-    const o = prevProbe ? { ...carried, impulseProbe: true } : carried;
+    const prevHedge = prev.find(
+      (p) => p.partialHedge && p.side === carried.side && (p.id === carried.id || sameRung(p.price, carried.price, state.factor)),
+    );
+    const hedgeRec = carried.journalId
+      ? state.orderLog.find((r) => r.id === carried.journalId && r.why === "partial opposite")
+      : undefined;
+    const o = prevProbe || prevHedge || hedgeRec ? { ...carried, impulseProbe: prevProbe ? true : undefined, partialHedge: Boolean(prevHedge || hedgeRec) || undefined, mine: true } : carried;
+    if (o.partialHedge && state.partialClip && prevHedge && state.partialClip.hedgeId === prevHedge.id) {
+      state.partialClip.hedgeId = o.id;
+    }
     if (byId.has(o.id) || remembered.has(o.id)) return { ...o, holdUntilFill: true, mine: true };
     if (pendingHolds.some((p) => p.side === o.side && sameRung(p.price, o.price, state.factor))) {
       return { ...o, holdUntilFill: true, mine: true };
@@ -887,6 +899,8 @@ type PlaceOpts = {
   atMark?: boolean;
   /** Asset sleeve is full. Still allowed while account equity ×3 has room. */
   escapeCap?: boolean;
+  /** The filled piece of a partial ±1, placed at the last full level. */
+  partialClip?: boolean;
   /** Up-impulse probe. Not an old bunch for the cool to absorb. */
   impulseProbe?: boolean;
   /** Cool bunch, or a far unreached bunch put back beside it. */
@@ -907,7 +921,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
   const acc = isAccumulate(state);
   const ticket = state.config.orderNotional;
 
-  if (acc && side === "sell") {
+  if (acc && side === "sell" && !opts.partialClip) {
     if (isFlat(state) || state.position.size <= 0) return { reason: "flat — no sells (no shorts)" };
     const loggedBuys = state.orderLog.some((r) => r.status === "filled" && r.side === "buy" && r.qty > 0 && r.price > 0);
     const lots = (loggedBuys ? openBuyLots(state) : state.buyLots).filter((lot) => lot.qty > 1e-9);
@@ -931,34 +945,34 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     const room = totalCapUsd(state) - totalUsedUsd(state);
     if (room + 1e-9 < spend) {
       return {
-        reason: `total ×${state.config.market.buyCapEquityMult ?? 4} capital ${totalUsedUsd(state).toFixed(0)} ≥ ${totalCapUsd(state).toFixed(0)}`,
+        reason: `total ×${state.config.market.buyCapEquityMult ?? 4.5} capital ${totalUsedUsd(state).toFixed(0)} ≥ ${totalCapUsd(state).toFixed(0)}`,
         extra: { totalUsed: totalUsedUsd(state), totalCap: totalCapUsd(state) },
       };
     }
   }
 
   const remaining = remainingCapacity(state);
-  if (!acc && side === "buy" && remaining < ticket) {
+  if (!opts.partialClip && !acc && side === "buy" && remaining < ticket) {
     return {
       reason: `remaining ${remaining.toFixed(0)} < ${ticket}`,
       extra: { remaining },
     };
   }
-  if (!acc && remaining < ticket) {
+  if (!opts.partialClip && !acc && remaining < ticket) {
     return {
       reason: `remaining ${remaining.toFixed(0)} < ${ticket}`,
       extra: { remaining },
     };
   }
 
-  if (hasNear(state, target, side, { rungOnly: Boolean(opts.rungOnly || opts.holdUntilFill), bunch: Boolean(opts.holdUntilFill) })) {
+  if (hasNear(state, target, side, { rungOnly: Boolean(opts.rungOnly || opts.holdUntilFill), bunch: Boolean(opts.holdUntilFill) }) && !opts.partialClip) {
     return { reason: `proximity to existing @ ${target.toFixed(5)}`, extra: { target } };
   }
-  if (!opts.holdUntilFill && oldHalfOnBook(state, target, side)) {
+  if (!opts.holdUntilFill && !opts.partialClip && oldHalfOnBook(state, target, side)) {
     return { reason: `old half within distance @ ${target.toFixed(5)}`, extra: { target } };
   }
 
-  if (state.impulse !== "none" && !opts.allowImpulse) {
+  if (state.impulse !== "none" && !opts.allowImpulse && !opts.partialClip) {
     if (acc) {
       if (side === "buy" && !(state.impulse === "sell" && underTotalCap(state))) {
         return {
@@ -974,13 +988,13 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     }
   }
 
-  if (!opts.ignoreJustFilled && state.lastFillPrice && sameRung(target, state.lastFillPrice, state.factor)) {
+  if (!opts.ignoreJustFilled && !opts.partialClip && state.lastFillPrice && sameRung(target, state.lastFillPrice, state.factor)) {
     return { reason: `just-filled level ${target.toFixed(5)}` };
   }
 
   // A hold is still the bot's order. allowExtra does not make a second one legal.
   // A cool or switch may put an unreached bunch back beside the new one.
-  if (!opts.allowStackedHold) {
+  if (!opts.allowStackedHold && !opts.partialClip) {
     const sameSide = state.orders.filter((o) => isMineOrder(o) && o.side === side).length;
     if (sameSide >= 1) {
       return { reason: `already have a ${side} (max 1 per side)` };
@@ -991,7 +1005,7 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
     return { reason: `flat — skip opposite (${state.config.market.prefer}-preferring)` };
   }
 
-  if (!opts.holdUntilFill && !opts.atMark) {
+  if (!opts.holdUntilFill && !opts.atMark && !opts.partialClip) {
     if (side === "sell" && target <= state.mark) {
       return { reason: `marketable sell ${target.toFixed(5)} at or under the mark` };
     }
@@ -1250,6 +1264,7 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
     why !== "spacing sum bunch" &&
     why !== "sum crossed bunch" &&
     !/impulse-cool|impulse-switch|restore unreached|recuperate|one lvl bunch|cap-relief/.test(why) &&
+    why !== "partial opposite" &&
     sumInsideBunch(state, side, price, opts)
   ) {
     return true;
@@ -1257,7 +1272,7 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
   const freshBunch =
     opts.holdUntilFill === true &&
     /impulse-cool bunch|impulse-switch bunch|restore unreached|cap-relief|one lvl bunch|recuperate|spacing sum bunch|sum crossed bunch/.test(why);
-  if (isAccumulate(state) && !freshBunch && !opts.escapeCap && fillAnchor(state)) {
+  if (isAccumulate(state) && !freshBunch && !opts.escapeCap && !opts.partialClip && fillAnchor(state)) {
     const allowed = accumulateTargets(state);
     const onTarget = allowed.some((t) => t.side === side && sameRung(t.price, price, state.factor));
     if (!onTarget) {
@@ -1278,7 +1293,10 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
   }
   let qty = opts.qty ?? baseQty(state.mark, state.config.orderNotional, m.sizeDecimals);
   let reduceOnly = Boolean(opts.reduceOnly);
-  if (isAccumulate(state) && side === "sell") {
+  if (opts.partialClip) {
+    qty = roundQty(opts.qty ?? qty, m.sizeDecimals);
+    if (isAccumulate(state) && side === "sell") reduceOnly = true;
+  } else if (isAccumulate(state) && side === "sell") {
     const usd = sellTicketUsd(state, price);
     qty = opts.qty ?? baseQty(price, usd, m.sizeDecimals);
     reduceOnly = true;
@@ -1293,7 +1311,7 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
     qty = roundQty(Math.min(qty, maxClose), m.sizeDecimals);
     if (qty <= 0) return false;
   }
-  qty = liftQtyToMins(state, qty, price);
+  if (!opts.partialClip) qty = liftQtyToMins(state, qty, price);
   if (isAccumulate(state) && side === "sell") {
     const maxClose = Math.abs(state.position.size);
     if (qty > maxClose + 1e-12) {
@@ -1323,6 +1341,7 @@ function placeLimit(state: EngineState, side: Side, target: number, why: string,
     mine: true,
     holdUntilFill: opts.holdUntilFill || undefined,
     impulseProbe: opts.impulseProbe || undefined,
+    partialHedge: opts.partialClip || undefined,
   };
   state.orders = [...state.orders, order];
   if (opts.holdUntilFill) {
@@ -1454,7 +1473,7 @@ function keepOnePerSide(state: EngineState) {
   const drop: GridOrder[] = [];
   for (const side of ["buy", "sell"] as const) {
     const mine = state.orders.filter((o) => isMineOrder(o) && o.side === side);
-    const rest = mine.filter((o) => !isHoldOrder(o) && !isPlusPackOrder(state, o));
+    const rest = mine.filter((o) => !isHoldOrder(o) && !isPlusPackOrder(state, o) && !o.partialHedge);
     // A bunch does not count as the ±1, and a ±1 does not cancel a bunch.
     if (rest.length <= 1) continue;
     const target = levels ? (side === "buy" ? levels.buy : levels.sell) : 0;
@@ -1615,7 +1634,7 @@ function cleanCrowded(state: EngineState) {
     let bunchKept = false;
     const sideKept = [...anchors];
     for (const order of candidates) {
-      if (isHoldOrder(order) || isPlusPackOrder(state, order)) {
+      if (isHoldOrder(order) || isPlusPackOrder(state, order) || order.partialHedge) {
         sideKept.push(order);
         continue;
       }
@@ -1679,7 +1698,7 @@ function cleanInvalid(state: EngineState) {
       const withinLevel =
         !isHoldOrder(order) &&
         allowed.some((t) => t.side === order.side && stepsAway(t.price, order.price, state.factor) <= 0.15);
-      if (onTarget || withinLevel || isHoldOrder(order) || isPlusPackOrder(state, order)) {
+      if (onTarget || withinLevel || isHoldOrder(order) || isPlusPackOrder(state, order) || order.partialHedge) {
         keep.push(order);
         continue;
       }
@@ -1697,9 +1716,9 @@ function cleanInvalid(state: EngineState) {
   const m = state.config.market;
   const keep: GridOrder[] = [];
   for (const order of state.orders) {
-    if (!isMineOrder(order) || isHoldOrder(order)) keep.push(order);
+    if (!isMineOrder(order) || isHoldOrder(order) || order.partialHedge) keep.push(order);
   }
-  const mine = state.orders.filter(isMineOrder);
+  const mine = state.orders.filter((o) => isMineOrder(o) && !o.partialHedge);
   const targetOf = (side: Side) => (side === "buy" ? levels.buy : levels.sell);
   mine.sort((a, b) => Math.abs(a.price - targetOf(a.side)) - Math.abs(b.price - targetOf(b.side)));
   const keptMine: Record<Side, boolean> = { buy: false, sell: false };
@@ -2992,6 +3011,7 @@ function placeImpulseBunch(state: EngineState, side: Side, tag: "cool" | "switch
     // Do not cancel the bunch and do not cancel a ±1 that is already on its rung.
     if (tag === "switch") noteUnfilledSwitchFill(state);
     putGridBack();
+    state.campaignBunched = true;
     const counted = tag === "switch" && openSwitchLevel(state) != null;
     pushLog(
       state,
@@ -3324,7 +3344,75 @@ function clearOffPair(state: EngineState): boolean {
  *  3. Impulse still running — the knife is the book. The pack may move. No new ±1.
  *  4. Idle — fills, then the cancels, then one place for what is missing.
  */
+function notePartialShrink(state: EngineState, prev: GridOrder[], liveOpen: GridOrder[], posDelta: number): void {
+  for (const live of liveOpen) {
+    const was = prev.find((o) => o.id === live.id);
+    if (!was || !isMineOrder(was) || isHoldOrder(was) || was.partialHedge) continue;
+    if (!(was.qty > live.qty + 1e-9)) continue;
+    if (!movedWith(was.side, posDelta, 1e-6)) continue;
+    if (state.partialClip && state.partialClip.id !== was.id) continue;
+    const got = was.qty - live.qty;
+    const clip = state.partialClip ?? {
+      id: was.id,
+      side: was.side,
+      price: was.price,
+      filledQty: 0,
+      filledUsd: 0,
+      hedgeId: null,
+    };
+    clip.filledQty += got;
+    clip.filledUsd += got * was.price;
+    state.partialClip = clip;
+    state.unackedPosDelta -= was.side === "buy" ? got : -got;
+  }
+}
+
+function workPartial(state: EngineState): void {
+  const clip = state.partialClip;
+  if (!clip || !state.config.armed) return;
+  const source = state.orders.find((o) => o.id === clip.id);
+  const hedge = clip.hedgeId ? state.orders.find((o) => o.id === clip.hedgeId || (o.partialHedge && o.id === clip.hedgeId)) : undefined;
+  const hedgeOrder = hedge ?? state.orders.find((o) => o.partialHedge);
+  if (hedgeOrder && clip.hedgeId !== hedgeOrder.id) clip.hedgeId = hedgeOrder.id;
+  const sourceFilled = state.fillsThisCycle.some((f) => f.orderId === clip.id);
+  const hedgeFilled = clip.hedgeId != null && state.fillsThisCycle.some((f) => f.orderId === clip.hedgeId);
+  if (sourceFilled) {
+    if (hedgeOrder) takeOff(state, hedgeOrder, "partial filled — full ±1");
+    state.partialClip = null;
+    return;
+  }
+  if (hedgeFilled) {
+    if (source) takeOff(state, source, "partial opposite filled — restore ±1");
+    state.partialClip = null;
+    return;
+  }
+  const waiting = (id: string) => (goneWaiting.get(state) ?? []).some((o) => o.id === id);
+  if (!source && !waiting(clip.id)) {
+    if (hedgeOrder) takeOff(state, hedgeOrder, "partial gone");
+    state.partialClip = null;
+    return;
+  }
+  if (!hedgeOrder && clip.hedgeId && !waiting(clip.hedgeId)) clip.hedgeId = null;
+  if (clip.hedgeId || hedgeOrder) return;
+  if (clip.filledUsd + 1e-9 < 12) return;
+  const anchor = fillAnchor(state);
+  if (!(anchor != null && anchor > 0) || !source) return;
+  const side: Side = clip.side === "buy" ? "sell" : "buy";
+  const qty = roundQty(clip.filledQty, state.config.market.sizeDecimals);
+  if (!meetsExchangeMins(state, qty, anchor)) return;
+  const placed = placeLimit(state, side, anchor, "partial opposite", {
+    qty,
+    partialClip: true,
+    notionalUsd: clip.filledUsd,
+    reduceOnly: side === "sell",
+  });
+  if (!placed) return;
+  const made = [...state.orders].reverse().find((o) => o.partialHedge && o.side === side);
+  if (made) clip.hedgeId = made.id;
+}
+
 function runArmedCycle(state: EngineState) {
+  workPartial(state);
   const started = state.impulseStarted;
   const switched = state.impulseSwitched;
   const cooled = state.impulseJustCooled;

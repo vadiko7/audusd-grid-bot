@@ -2565,7 +2565,7 @@ describe("SPCX accumulate", () => {
     assert.equal(ETH.defaultFactor, 1.008);
     assert.equal(ETH.impulseTriggerPct, 1.25);
     assert.equal(ETH.impulseCoolPct, 0.56);
-    assert.equal(ETH.buyCapEquityMult, 4);
+    assert.equal(ETH.buyCapEquityMult, 4.5);
     assert.equal(ETH.proximityMinPct, 1);
     assert.equal(ETH.proximityMult, 1.25);
     const p = 2483.42;
@@ -2623,7 +2623,7 @@ describe("SPCX accumulate", () => {
     assert.equal(XAU.defaultFactor, 1.005);
     assert.equal(XAU.impulseTriggerPct, 0.65);
     assert.equal(XAU.impulseCoolPct, 0.35);
-    assert.equal(XAU.buyCapEquityMult, 4);
+    assert.equal(XAU.buyCapEquityMult, 4.5);
     const p = 4424.04;
     const lv = levelsFromAnchor(p, XAU, XAU.defaultFactor);
     assert.equal(lv.buy, roundPrice(p / 1.005, 2));
@@ -2907,7 +2907,7 @@ describe("SPCX accumulate", () => {
 });
 
 describe("portfolio sleeves", () => {
-  it("weights sum to 90% of full equity; cap is sleeve × 4", () => {
+  it("weights sum to 90% of full equity; cap is sleeve × 4.5", () => {
     const sum = Object.values(MARKETS)
       .filter((m) => m.weight)
       .reduce((a, m) => a + (m.weight ?? 0), 0);
@@ -2927,7 +2927,7 @@ describe("portfolio sleeves", () => {
     s.accountEquity = 10_000;
     s.mark = 150;
     assert.equal(Math.round(sleeveUsd(s)), 1850);
-    assert.equal(Math.round(buyCapUsd(s)), 7400);
+    assert.equal(Math.round(buyCapUsd(s)), 8325);
   });
 
   it("ANT does not sell when no buy is under the sell", () => {
@@ -3814,6 +3814,44 @@ describe("proximity leftovers", () => {
     assert.equal(s.impulse, "buy");
     assert.ok(!s.actions.some((a) => a.type === "place"), "a new leg still waits for a cool");
   });
+
+  it("a cool that did not make a level keeps the restored ±1", () => {
+    const s = createInitialState({ market: XAU, startingEquity: 10_000 });
+    const mark = 3601;
+    s.lastFillPrice = 3590;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 0.05, entry: 3500 };
+    s.positionTracked = true;
+    s.impulse = "buy";
+    s.impulseOrigin = 3520;
+    s.impulseExtreme = mark;
+    s.campaignSide = "buy";
+    s.campaignOrigin = 3520;
+    s.campaignExtreme = mark;
+    s.campaignBunched = false;
+    s.stallSince = 1_000;
+    s.stallHigh = mark;
+    s.stallLow = mark;
+    setArmed(s, true);
+    const live = liveAccount({
+      equity: 10_000,
+      position: { size: 0.05, entry: 3500 },
+      positionNotional: 0.05 * mark,
+      orders: [],
+    });
+    step(s, { now: 1_000 + XAU.coolStallMs, mark, live });
+    assert.equal(s.impulse, "none");
+    assert.equal(s.campaignBunched, true, "the same campaign does not start again");
+    const restored = s.orders.filter((o) => !o.holdUntilFill);
+    assert.ok(restored.length > 0, "the ±1 is put back");
+    step(s, { now: 2_000 + XAU.coolStallMs, mark, live });
+    assert.equal(s.impulse, "none", "still inside the last level, so the impulse stays off");
+    assert.ok(
+      !s.actions.some((a) => a.type === "cancel" && a.why === "impulse — off the knife"),
+      "maintain does not take off what restore just put back",
+    );
+  });
 });
 
 function journalRow(partial: Partial<OrderRecord> & Pick<OrderRecord, "id" | "side" | "price" | "qty">): OrderRecord {
@@ -4012,5 +4050,97 @@ describe("order book survives restart", () => {
     assert.equal(n, 4500);
     assert.equal(s.orderLog.filter((r) => r.exchangeId === "ex-0").length, 1);
     assert.equal(s.orderLog.filter((r) => r.exchangeId === "ex-4499").length, 1);
+  });
+});
+
+describe("partial ±1", () => {
+  function book(orders: GridOrder[], size: number, entry: number) {
+    return liveAccount({
+      equity: 10_000,
+      position: { size, entry },
+      positionNotional: size * entry,
+      orders,
+    });
+  }
+
+  it("sums a partial and, at $12, sells that piece on the last full level", () => {
+    const s = createInitialState({ market: NATGAS, startingEquity: 10_000 });
+    const last = 3;
+    const buyPx = downLevel(last, NATGAS.defaultFactor, NATGAS.priceDecimals);
+    const sellPx = levelsFromAnchor(last, NATGAS, NATGAS.defaultFactor).sell;
+    s.lastFillPrice = last;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 20, entry: last };
+    s.positionTracked = true;
+    const buy = { id: "b1", side: "buy" as const, price: buyPx, qty: 10, notional: 10 * buyPx, placedAt: 1, mine: true };
+    const sell = { id: "s1", side: "sell" as const, price: sellPx, qty: 8, notional: 8 * sellPx, placedAt: 1, mine: true };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 2.99, live: book([buy, sell], 20, last) });
+    const small = { ...buy, qty: 9.5, notional: 9.5 * buyPx };
+    step(s, { now: 4_000, mark: 2.99, live: book([small, sell], 20.5, last) });
+    assert.ok((s.partialClip?.filledUsd ?? 0) < 12);
+    assert.ok(!s.actions.some((a) => a.type === "place" && a.why === "partial opposite"));
+    const half = { ...buy, qty: 5, notional: 5 * buyPx };
+    step(s, { now: 6_000, mark: 2.99, live: book([half, sell], 25, last) });
+    assert.ok((s.partialClip?.filledUsd ?? 0) >= 12);
+    const hedge = s.actions.find((a) => a.type === "place" && a.why === "partial opposite");
+    assert.ok(hedge && hedge.side === "sell");
+    assert.ok(hedge && Math.abs(hedge.price - last) < 1e-9, "the piece sits on the last full level");
+    assert.equal(s.lastFillPrice, last, "a partial is not a new level");
+    assert.ok(s.orders.some((o) => o.id === "b1"), "the remainder stays on the exchange id");
+  });
+
+  it("a partial that then fills replaces the opposite with a full ±1", () => {
+    const s = createInitialState({ market: NATGAS, startingEquity: 10_000 });
+    const last = 3;
+    const buyPx = downLevel(last, NATGAS.defaultFactor, NATGAS.priceDecimals);
+    const sellPx = levelsFromAnchor(last, NATGAS, NATGAS.defaultFactor).sell;
+    s.lastFillPrice = last;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 20, entry: last };
+    s.positionTracked = true;
+    const buy = { id: "b1", side: "buy" as const, price: buyPx, qty: 10, notional: 30, placedAt: 1, mine: true };
+    const sell = { id: "s1", side: "sell" as const, price: sellPx, qty: 8, notional: 24, placedAt: 1, mine: true };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 2.99, live: book([buy, sell], 20, last) });
+    step(s, { now: 4_000, mark: 2.99, live: book([{ ...buy, qty: 5 }, sell], 25, last) });
+    const hedge = s.orders.find((o) => o.partialHedge);
+    assert.ok(hedge);
+    step(s, { now: 6_000, mark: buyPx, live: book([sell, hedge], 30, last) });
+    assert.equal(s.partialClip, null);
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === hedge.id));
+    assert.ok(Math.abs((s.lastFillPrice ?? 0) - buyPx) < 1e-6, "the full fill is the new level");
+  });
+
+  it("if the opposite fills first, the leftover partial is restored as a full ±1", () => {
+    const s = createInitialState({ market: NATGAS, startingEquity: 10_000 });
+    const last = 3;
+    const buyPx = downLevel(last, NATGAS.defaultFactor, NATGAS.priceDecimals);
+    const sellPx = levelsFromAnchor(last, NATGAS, NATGAS.defaultFactor).sell;
+    s.lastFillPrice = last;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 20, entry: last };
+    s.positionTracked = true;
+    const buy = { id: "b1", side: "buy" as const, price: buyPx, qty: 10, notional: 30, placedAt: 1, mine: true };
+    const sell = { id: "s1", side: "sell" as const, price: sellPx, qty: 8, notional: 24, placedAt: 1, mine: true };
+    setArmed(s, true);
+    step(s, { now: 2_000, mark: 2.99, live: book([buy, sell], 20, last) });
+    step(s, { now: 4_000, mark: 2.99, live: book([{ ...buy, qty: 5 }, sell], 25, last) });
+    const hedge = s.orders.find((o) => o.partialHedge);
+    assert.ok(hedge);
+    const liveHedge = { ...hedge, id: "h1" };
+    step(s, { now: 6_000, mark: 2.99, live: book([{ ...buy, qty: 5 }, sell, liveHedge], 25, last) });
+    step(s, { now: 8_000, mark: 2.99, live: book([{ ...buy, qty: 5 }, sell], 20, last) });
+    assert.equal(s.partialClip, null);
+    assert.equal(s.lastFillPrice, last, "the opposite filled on the old level");
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "b1"), "the leftover partial comes off");
+    step(s, { now: 10_000, mark: 2.99, live: book([sell], 20, last) });
+    assert.ok(
+      s.actions.some((a) => a.type === "place" && a.side === "buy" && Math.abs(a.price - buyPx) < 1e-6),
+      "a full buy is restored once the leftover is off",
+    );
   });
 });

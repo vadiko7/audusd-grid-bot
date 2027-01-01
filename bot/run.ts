@@ -87,10 +87,9 @@ const OWNED_PATH = path.join(ROOT, "data/owned.json");
 const ORDER_CSV_PATH = path.join(ROOT, "data/orders.csv");
 const ORDER_JSONL_PATH = path.join(ROOT, "data/orders.jsonl");
 const BLOT_PATH = path.join(ROOT, "data/blotter.jsonl");
-/** New lines are always written. Close to this size, the oldest lines are rewritten out. */
+/** New lines are always written. Past this size, only the oldest lines that no longer fit are dropped. One line is about 1KB. */
 const SEND_MAX_BYTES = 40 * 1024 * 1024;
-const SEND_NEAR_BYTES = Math.floor(SEND_MAX_BYTES * 0.9);
-const SEND_KEEP_BYTES = Math.floor(SEND_MAX_BYTES * 0.8);
+const SEND_DROP_BYTES = 64 * 1024;
 const FILL_JSONL_PATH = path.join(ROOT, "history/fills.jsonl");
 const FILL_CSV_PATH = path.join(ROOT, "history/fills.csv");
 
@@ -1141,7 +1140,7 @@ function splitCsv(line: string): string[] {
   return out;
 }
 
-/** Drop oldest closed orders once the table is close to the limit. New rows are still written. Open orders stay. */
+/** Past 40MB, drop oldest closed orders until the new rows fit. Open orders stay. */
 function trimOrderRows() {
   const header = ORDER_HEADER.join(",").length + 1;
   const sized: { key: string; n: number; placed: string; open: boolean }[] = [];
@@ -1151,27 +1150,29 @@ function trimOrderRows() {
     sized.push({ key, n, placed: cells[2] ?? "", open: cells[13] === "open" });
     total += n;
   }
-  if (total < SEND_NEAR_BYTES) return;
+  if (total <= SEND_MAX_BYTES) return;
   sized.sort((a, b) => (a.placed < b.placed ? -1 : a.placed > b.placed ? 1 : 0));
+  const room = SEND_MAX_BYTES - SEND_DROP_BYTES;
   for (const row of sized) {
-    if (total <= SEND_KEEP_BYTES) break;
+    if (total <= room) break;
     if (row.open) continue;
     orderRows.delete(row.key);
     total -= row.n;
   }
 }
 
-/** Near the limit, rewrite the file without the oldest lines. A cut starts on a fresh line. */
+/** Past 40MB, rewrite the file without the oldest lines that no longer fit. */
 function keepTail(file: string, header?: string) {
   try {
     if (!existsSync(file)) return;
     const size = statSync(file).size;
-    if (size < SEND_NEAR_BYTES) return;
+    if (size <= SEND_MAX_BYTES) return;
+    const drop = Math.min(size - 1, size - SEND_MAX_BYTES + SEND_DROP_BYTES);
+    const keep = size - drop;
     const fd = openSync(file, "r");
     try {
-      const keep = Math.min(SEND_KEEP_BYTES, size);
       const buf = Buffer.alloc(keep);
-      const n = readSync(fd, buf, 0, keep, size - keep);
+      const n = readSync(fd, buf, 0, keep, drop);
       let text = buf.subarray(0, n).toString("utf8");
       const nl = text.indexOf("\n");
       if (nl >= 0) text = text.slice(nl + 1);
@@ -1363,7 +1364,7 @@ td,th{text-align:left;padding:2px 4px;border-bottom:1px solid #2e323a;white-spac
 a{color:#9db7d5}
 </style></head><body>
 <h1>grid desk <span id="acct" class="muted"></span></h1>
-<p class="muted"><a href="/orders.csv">orders.csv</a> — near 40MB the oldest rows are dropped. <a href="/orders.jsonl">orders.jsonl</a> — same. <a href="/blotter.jsonl">blotter.jsonl</a> — logic plus orders, send this one. <a href="/fills.jsonl">fills.jsonl</a> — same.</p>
+<p class="muted"><a href="/orders.csv">orders.csv</a> — past 40MB only the oldest rows are dropped. <a href="/orders.jsonl">orders.jsonl</a> — same. <a href="/blotter.jsonl">blotter.jsonl</a> — logic plus orders, send this one. <a href="/fills.jsonl">fills.jsonl</a> — same.</p>
 <p id="err" class="bad"></p>
 <p id="tx" class="muted"></p>
 <div class="grid" id="books"></div>

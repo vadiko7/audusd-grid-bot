@@ -29,8 +29,6 @@ export type GridOrder = {
   journalId?: string;
   /** Up-impulse probe. Stays until fill — a cool must not merge it just because it sits one step from the high. */
   impulseProbe?: boolean;
-  /** The filled piece of a partial ±1, sold or bought back at the last full level. */
-  partialHedge?: boolean;
 };
 
 export type OpenHold = {
@@ -57,8 +55,11 @@ export type PartialClip = {
   side: Side;
   price: number;
   filledQty: number;
-  filledUsd: number;
-  hedgeId: string | null;
+  /** Opposite ±1 size and price before the partial was added. */
+  oppQty: number;
+  oppPrice: number;
+  /** How much of filledQty is already on that opposite order. */
+  appliedQty: number;
 };
 
 export type Fill = {

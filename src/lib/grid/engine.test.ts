@@ -4098,7 +4098,7 @@ describe("partial ±1", () => {
     });
   }
 
-  it("sums a partial and, at $12, sells that piece on the last full level", () => {
+  it("adds a partial onto the opposite ±1 and gives that level a new id", () => {
     const s = createInitialState({ market: NATGAS, startingEquity: 10_000 });
     const last = 3;
     const buyPx = downLevel(last, NATGAS.defaultFactor, NATGAS.priceDecimals);
@@ -4112,21 +4112,21 @@ describe("partial ±1", () => {
     const sell = { id: "s1", side: "sell" as const, price: sellPx, qty: 8, notional: 8 * sellPx, placedAt: 1, mine: true };
     setArmed(s, true);
     step(s, { now: 2_000, mark: 2.99, live: book([buy, sell], 20, last) });
-    const small = { ...buy, qty: 9.5, notional: 9.5 * buyPx };
-    step(s, { now: 4_000, mark: 2.99, live: book([small, sell], 20.5, last) });
-    assert.ok((s.partialClip?.filledUsd ?? 0) < 12);
-    assert.ok(!s.actions.some((a) => a.type === "place" && a.why === "partial opposite"));
     const half = { ...buy, qty: 5, notional: 5 * buyPx };
-    step(s, { now: 6_000, mark: 2.99, live: book([half, sell], 25, last) });
-    assert.ok((s.partialClip?.filledUsd ?? 0) >= 12);
-    const hedge = s.actions.find((a) => a.type === "place" && a.why === "partial opposite");
-    assert.ok(hedge && hedge.side === "sell");
-    assert.ok(hedge && Math.abs(hedge.price - last) < 1e-9, "the piece sits on the last full level");
+    step(s, { now: 4_000, mark: 2.99, live: book([half, sell], 25, last) });
     assert.equal(s.lastFillPrice, last, "a partial is not a new level");
     assert.ok(s.orders.some((o) => o.id === "b1"), "the remainder stays on the exchange id");
+    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "s1"), "the old opposite id comes off");
+    const grown = s.actions.find((a) => a.type === "place" && a.side === "sell");
+    if (!grown) {
+      step(s, { now: 6_000, mark: 2.99, live: book([half], 25, last) });
+    }
+    const placed = s.actions.find((a) => a.type === "place" && a.side === "sell");
+    assert.ok(placed && Math.abs(placed.price - sellPx) < 1e-6, "same opposite level, new id");
+    assert.ok(placed && Math.abs(placed.qty - 13) < 0.02, `opposite grew by the partial, got ${placed?.qty}`);
   });
 
-  it("a partial that then fills replaces the opposite with a full ±1", () => {
+  it("a partial that then fills recenters from that fill", () => {
     const s = createInitialState({ market: NATGAS, startingEquity: 10_000 });
     const last = 3;
     const buyPx = downLevel(last, NATGAS.defaultFactor, NATGAS.priceDecimals);
@@ -4141,15 +4141,13 @@ describe("partial ±1", () => {
     setArmed(s, true);
     step(s, { now: 2_000, mark: 2.99, live: book([buy, sell], 20, last) });
     step(s, { now: 4_000, mark: 2.99, live: book([{ ...buy, qty: 5 }, sell], 25, last) });
-    const hedge = s.orders.find((o) => o.partialHedge);
-    assert.ok(hedge);
-    step(s, { now: 6_000, mark: buyPx, live: book([sell, hedge], 30, last) });
+    const grown = s.orders.find((o) => o.side === "sell" && o.id !== "s1");
+    step(s, { now: 6_000, mark: buyPx, live: book(grown ? [grown] : [], 30, last) });
     assert.equal(s.partialClip, null);
-    assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === hedge.id));
     assert.ok(Math.abs((s.lastFillPrice ?? 0) - buyPx) < 1e-6, "the full fill is the new level");
   });
 
-  it("if the opposite fills first, the leftover partial is restored as a full ±1", () => {
+  it("if the opposite fills, the leftover partial is canceled and the level moves", () => {
     const s = createInitialState({ market: NATGAS, startingEquity: 10_000 });
     const last = 3;
     const buyPx = downLevel(last, NATGAS.defaultFactor, NATGAS.priceDecimals);
@@ -4163,19 +4161,15 @@ describe("partial ±1", () => {
     const sell = { id: "s1", side: "sell" as const, price: sellPx, qty: 8, notional: 24, placedAt: 1, mine: true };
     setArmed(s, true);
     step(s, { now: 2_000, mark: 2.99, live: book([buy, sell], 20, last) });
-    step(s, { now: 4_000, mark: 2.99, live: book([{ ...buy, qty: 5 }, sell], 25, last) });
-    const hedge = s.orders.find((o) => o.partialHedge);
-    assert.ok(hedge);
-    const liveHedge = { ...hedge, id: "h1" };
-    step(s, { now: 6_000, mark: 2.99, live: book([{ ...buy, qty: 5 }, sell, liveHedge], 25, last) });
-    step(s, { now: 8_000, mark: 2.99, live: book([{ ...buy, qty: 5 }, sell], 20, last) });
-    assert.equal(s.partialClip, null);
-    assert.equal(s.lastFillPrice, last, "the opposite filled on the old level");
+    const half = { ...buy, qty: 5 };
+    step(s, { now: 4_000, mark: 2.99, live: book([half, sell], 25, last) });
+    step(s, { now: 6_000, mark: 2.99, live: book([half], 25, last) });
+    const grown = s.orders.find((o) => o.side === "sell");
+    assert.ok(grown);
+    const liveSell = { ...grown, id: "s2" };
+    step(s, { now: 7_000, mark: 2.99, live: book([half, liveSell], 25, last) });
+    step(s, { now: 8_000, mark: 2.99, live: book([half], 25 - liveSell.qty) });
+    assert.ok(Math.abs((s.lastFillPrice ?? 0) - sellPx) < 1e-4, "the opposite fill is the new level");
     assert.ok(s.actions.some((a) => a.type === "cancel" && a.orderId === "b1"), "the leftover partial comes off");
-    step(s, { now: 10_000, mark: 2.99, live: book([sell], 20, last) });
-    assert.ok(
-      s.actions.some((a) => a.type === "place" && a.side === "buy" && Math.abs(a.price - buyPx) < 1e-6),
-      "a full buy is restored once the leftover is off",
-    );
   });
 });

@@ -2228,7 +2228,6 @@ function finishLeg(state: EngineState): void {
   noteImpulsePct(state, true);
   state.impulseAnchor = state.mark;
   state.impulseLegOrigin = countLegOrigin(state);
-  state.legGridFill = null;
 }
 
 function updateImpulse(state: EngineState, input: StepInput) {
@@ -2920,9 +2919,8 @@ function openSwitchLevel(state: EngineState): number | null {
   return sameRung(state.lastBunchPrice, level, state.factor) ? level : null;
 }
 
-/** Where the ±1 goes back. No full level: the last real fill.
- *  A switch whose own bunch never filled uses that integer level, unless a later fill replaced it.
- *  A full level: the integer level the leg cleared. */
+/** Where the ±1 goes back. A ±1 that filled this leg is the center — do not restore that order.
+ *  No full level: the last real fill. A full level with no ±1 fill: the integer level the leg cleared. */
 function impulseRestoreAnchor(
   state: EngineState,
   origin: number | null,
@@ -2931,6 +2929,7 @@ function impulseRestoreAnchor(
   tickets: number,
   tag: "cool" | "switch",
 ): number | null {
+  if (state.legGridFill != null && state.legGridFill > 0) return state.legGridFill;
   if (tickets < 1) {
     if (tag === "switch") {
       const level = openSwitchLevel(state);
@@ -3432,6 +3431,7 @@ function runArmedCycle(state: EngineState) {
     state.orderLeg = true;
     if (cooled) impulseCoolCatch(state);
     else impulseSwitchCatch(state);
+    state.legGridFill = null;
     state.orderLeg = false;
     foldCloseCrossed(state);
     return;

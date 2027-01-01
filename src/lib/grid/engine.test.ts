@@ -3852,6 +3852,41 @@ describe("proximity leftovers", () => {
       "maintain does not take off what restore just put back",
     );
   });
+
+  it("a leg inside one level does not cancel the ±1 and place it again", () => {
+    const s = createInitialState({ market: XAU, startingEquity: 10_000 });
+    const last = 3600;
+    const mark = 3601;
+    const pair = levelsFromAnchor(last, XAU, XAU.defaultFactor);
+    s.lastFillPrice = last;
+    s.lastFillSide = "buy";
+    s.lastFillAt = 1;
+    s.position = { size: 0.05, entry: 3500 };
+    s.positionTracked = true;
+    s.campaignSide = "buy";
+    s.campaignOrigin = 3520;
+    s.campaignExtreme = last;
+    s.campaignBunched = false;
+    const sell = { id: "s1", side: "sell" as const, price: pair.sell, qty: 0.007, notional: 25, placedAt: 1, mine: true };
+    const buy = { id: "b1", side: "buy" as const, price: pair.buy, qty: 0.007, notional: 25, placedAt: 1, mine: true };
+    setArmed(s, true);
+    const live = (orders: GridOrder[]) =>
+      liveAccount({
+        equity: 10_000,
+        position: { size: 0.05, entry: 3500 },
+        positionNotional: 0.05 * mark,
+        orders,
+      });
+    step(s, { now: 2_000, mark, live: live([buy, sell]) });
+    assert.equal(s.impulse, "buy");
+    assert.ok(!s.actions.some((a) => a.type === "cancel" && a.orderId === "s1"), "inside one level the sell stays");
+    step(s, { now: 2_000 + XAU.coolStallMs, mark, live: live([buy, sell]) });
+    assert.equal(s.impulse, "none");
+    assert.ok(
+      !s.actions.some((a) => a.type === "place" && a.side === "sell" && Math.abs(a.price - pair.sell) < 0.01),
+      "the cool does not place the same sell again",
+    );
+  });
 });
 
 function journalRow(partial: Partial<OrderRecord> & Pick<OrderRecord, "id" | "side" | "price" | "qty">): OrderRecord {

@@ -995,7 +995,9 @@ function gateCandidate(state: EngineState, side: Side, target: number, opts: Pla
   // A hold is still the bot's order. allowExtra does not make a second one legal.
   // A cool or switch may put an unreached bunch back beside the new one.
   if (!opts.allowStackedHold && !opts.partialClip) {
-    const sameSide = state.orders.filter((o) => isMineOrder(o) && o.side === side).length;
+    const sameSide = state.orders.filter(
+      (o) => isMineOrder(o) && o.side === side && !isHoldOrder(o) && !isPlusPackOrder(state, o) && !o.partialHedge,
+    ).length;
     if (sameSide >= 1) {
       return { reason: `already have a ${side} (max 1 per side)` };
     }
@@ -3233,10 +3235,13 @@ function parkLiveHolds(state: EngineState) {
   }
 }
 
-/** Up-leg keeps the buy under the mark. Down-leg keeps the sell above it. The other ±1 comes off. */
+/** Up-leg keeps the buy under the mark. Down-leg keeps the sell above it. The other ±1 comes off only after the leg clears one full level. Before that, canceling it just makes the cool place the same order again. */
 function clearKnife(state: EngineState) {
   const keepSide = keptSide(state);
   if (!keepSide) return;
+  const origin = countLegOrigin(state);
+  const end = state.impulseExtreme != null && state.impulseExtreme > 0 ? state.impulseExtreme : state.mark;
+  if (!(origin != null && origin > 0) || !(end > 0) || levelsPassed(origin, end, state.factor) < 1) return;
   const keepers = state.orders.filter(
     (o) =>
       isMineOrder(o) &&

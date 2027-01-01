@@ -87,6 +87,10 @@ const OWNED_PATH = path.join(ROOT, "data/owned.json");
 const ORDER_CSV_PATH = path.join(ROOT, "data/orders.csv");
 const ORDER_JSONL_PATH = path.join(ROOT, "data/orders.jsonl");
 const BLOT_PATH = path.join(ROOT, "data/blotter.jsonl");
+/** New lines are always written. Close to this size, the oldest lines are rewritten out. */
+const SEND_MAX_BYTES = 40 * 1024 * 1024;
+const SEND_NEAR_BYTES = Math.floor(SEND_MAX_BYTES * 0.9);
+const SEND_KEEP_BYTES = Math.floor(SEND_MAX_BYTES * 0.8);
 const FILL_JSONL_PATH = path.join(ROOT, "history/fills.jsonl");
 const FILL_CSV_PATH = path.join(ROOT, "history/fills.csv");
 
@@ -960,11 +964,13 @@ function historyKey(symbol: string, id: string, placedAt: number | string): stri
 const orderRows = new Map<string, string[]>();
 
 function writeOrderCsv() {
+  trimOrderRows();
   mkdirSync(path.dirname(ORDER_CSV_PATH), { recursive: true });
   const body = [ORDER_HEADER.join(","), ...[...orderRows.values()].map((cells) => cells.map(csvCell).join(","))].join("\n") + "\n";
   const tmp = `${ORDER_CSV_PATH}.tmp`;
   writeFileSync(tmp, body);
   renameSync(tmp, ORDER_CSV_PATH);
+  keepTail(ORDER_CSV_PATH, ORDER_HEADER.join(","));
 }
 
 const FILL_HEADER = ["time", "symbol", "side", "price", "size", "usd", "role", "pnl", "order_id", "fill_count", "position_before", "impulse", "impulse_pct", "impulse_pct_at_place", "why"];
@@ -992,6 +998,7 @@ function appendSavedFill(ev: OrderEvent) {
     source: "bot",
   };
   appendFileSync(FILL_JSONL_PATH, JSON.stringify(row) + "\n");
+  keepTail(FILL_JSONL_PATH);
   if (!existsSync(FILL_CSV_PATH)) writeFileSync(FILL_CSV_PATH, FILL_HEADER.join(",") + "\n");
   const cells = [
     time,
@@ -1011,6 +1018,7 @@ function appendSavedFill(ev: OrderEvent) {
     ev.why,
   ];
   appendFileSync(FILL_CSV_PATH, cells.map(csvCell).join(",") + "\n");
+  keepTail(FILL_CSV_PATH, FILL_HEADER.join(","));
 }
 
 function applyHistoryEvent(ev: OrderEvent): boolean {
@@ -1055,6 +1063,10 @@ function replayJsonl(): number {
 }
 
 function loadOrderCsv() {
+  keepTail(ORDER_JSONL_PATH);
+  keepTail(ORDER_CSV_PATH, ORDER_HEADER.join(","));
+  keepTail(FILL_JSONL_PATH);
+  keepTail(FILL_CSV_PATH, FILL_HEADER.join(","));
   orderRows.clear();
   const fromCsv = loadCsvRows();
   const events = replayJsonl();
@@ -1129,19 +1141,68 @@ function splitCsv(line: string): string[] {
   return out;
 }
 
-function loadBlotter() {
-  if (!existsSync(BLOT_PATH)) return;
-  const size = statSync(BLOT_PATH).size;
-  const take = Math.min(size, 512 * 1024);
-  const fd = openSync(BLOT_PATH, "r");
-  const buf = Buffer.alloc(take);
-  readSync(fd, buf, 0, take, size - take);
-  closeSync(fd);
-  let text = buf.toString("utf8");
-  if (size > take) {
-    const nl = text.indexOf("\n");
-    if (nl >= 0) text = text.slice(nl + 1);
+/** Drop oldest closed orders once the table is close to the limit. New rows are still written. Open orders stay. */
+function trimOrderRows() {
+  const header = ORDER_HEADER.join(",").length + 1;
+  const sized: { key: string; n: number; placed: string; open: boolean }[] = [];
+  let total = header;
+  for (const [key, cells] of orderRows) {
+    const n = cells.reduce((sum, cell) => sum + cell.length + 1, 1);
+    sized.push({ key, n, placed: cells[2] ?? "", open: cells[13] === "open" });
+    total += n;
   }
+  if (total < SEND_NEAR_BYTES) return;
+  sized.sort((a, b) => (a.placed < b.placed ? -1 : a.placed > b.placed ? 1 : 0));
+  for (const row of sized) {
+    if (total <= SEND_KEEP_BYTES) break;
+    if (row.open) continue;
+    orderRows.delete(row.key);
+    total -= row.n;
+  }
+}
+
+/** Near the limit, rewrite the file without the oldest lines. A cut starts on a fresh line. */
+function keepTail(file: string, header?: string) {
+  try {
+    if (!existsSync(file)) return;
+    const size = statSync(file).size;
+    if (size < SEND_NEAR_BYTES) return;
+    const fd = openSync(file, "r");
+    try {
+      const keep = Math.min(SEND_KEEP_BYTES, size);
+      const buf = Buffer.alloc(keep);
+      const n = readSync(fd, buf, 0, keep, size - keep);
+      let text = buf.subarray(0, n).toString("utf8");
+      const nl = text.indexOf("\n");
+      if (nl >= 0) text = text.slice(nl + 1);
+      if (header && !text.startsWith(header)) text = `${header}\n${text}`;
+      if (text && !text.endsWith("\n")) text += "\n";
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, text);
+      renameSync(tmp, file);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (err) {
+    log(`cap ${path.basename(file)} ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function capBlotterFile() {
+  keepTail(BLOT_PATH);
+}
+
+function appendBlot(text: string) {
+  if (!text) return;
+  mkdirSync(path.dirname(BLOT_PATH), { recursive: true });
+  appendFileSync(BLOT_PATH, text.endsWith("\n") ? text : `${text}\n`);
+  capBlotterFile();
+}
+
+function loadBlotter() {
+  capBlotterFile();
+  if (!existsSync(BLOT_PATH)) return;
+  const text = readFileSync(BLOT_PATH, "utf8");
   const by = new Map<string, { ts: number; level: LogLevel; message: string }[]>();
   for (const line of text.split(/\n/)) {
     const trimmed = line.trim();
@@ -1185,12 +1246,11 @@ function flushBlotter(book: Book) {
   }
   if (start >= logs.length) return;
   const fresh = logs.slice(start);
-  mkdirSync(path.dirname(BLOT_PATH), { recursive: true });
-  appendFileSync(
-    BLOT_PATH,
+  appendBlot(
     fresh
       .map((line) =>
         JSON.stringify({
+          kind: "logic",
           symbol: book.market.symbol,
           ts: line.ts,
           time: new Date(line.ts).toISOString(),
@@ -1198,7 +1258,7 @@ function flushBlotter(book: Book) {
           message: line.message,
         }),
       )
-      .join("\n") + "\n",
+      .join("\n"),
   );
   const last = fresh[fresh.length - 1]!;
   book.blotKey = `${last.ts}|${last.message}`;
@@ -1244,6 +1304,24 @@ function flushOrderLog() {
         )
         .join("\n") + "\n",
     );
+    keepTail(ORDER_JSONL_PATH);
+    appendBlot(
+      fresh
+        .map((ev) =>
+          JSON.stringify(
+            ev.event === "drop"
+              ? {
+                  kind: "order",
+                  event: "drop",
+                  id: ev.id,
+                  symbol: ev.symbol,
+                  placedAt: new Date(ev.placedAt).toISOString(),
+                }
+              : { kind: "order", event: ev.event, ...ev, placedAt: new Date(ev.placedAt).toISOString() },
+          ),
+        )
+        .join("\n"),
+    );
   }
   if (kept.length || fresh.some((ev) => ev.event === "drop")) writeOrderCsv();
 }
@@ -1285,7 +1363,7 @@ td,th{text-align:left;padding:2px 4px;border-bottom:1px solid #2e323a;white-spac
 a{color:#9db7d5}
 </style></head><body>
 <h1>grid desk <span id="acct" class="muted"></span></h1>
-<p class="muted"><a href="/orders.csv">orders.csv</a> — every order. <a href="/orders.jsonl">orders.jsonl</a> — every event. <a href="/blotter.jsonl">blotter.jsonl</a> — every blotter line. <a href="/fills.jsonl">fills.jsonl</a></p>
+<p class="muted"><a href="/orders.csv">orders.csv</a> — near 40MB the oldest rows are dropped. <a href="/orders.jsonl">orders.jsonl</a> — same. <a href="/blotter.jsonl">blotter.jsonl</a> — logic plus orders, send this one. <a href="/fills.jsonl">fills.jsonl</a> — same.</p>
 <p id="err" class="bad"></p>
 <p id="tx" class="muted"></p>
 <div class="grid" id="books"></div>
@@ -1407,14 +1485,17 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === "/blotter.jsonl" && (req.method === "GET" || req.method === "HEAD")) {
+    capBlotterFile();
     if (!existsSync(BLOT_PATH)) {
       res.writeHead(404);
       res.end("no blotter yet");
       return;
     }
+    const size = statSync(BLOT_PATH).size;
     res.writeHead(200, {
       "content-type": "application/x-ndjson; charset=utf-8",
       "content-disposition": "attachment; filename=blotter.jsonl",
+      "content-length": size,
       "cache-control": "no-store",
     });
     if (req.method === "HEAD") {
@@ -1425,46 +1506,67 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === "/fills.jsonl" && (req.method === "GET" || req.method === "HEAD")) {
+    keepTail(FILL_JSONL_PATH);
     if (!existsSync(FILL_JSONL_PATH)) {
       res.writeHead(404);
       res.end("no fills yet");
       return;
     }
+    const size = statSync(FILL_JSONL_PATH).size;
     res.writeHead(200, {
       "content-type": "application/x-ndjson; charset=utf-8",
       "content-disposition": "attachment; filename=fills.jsonl",
+      "content-length": size,
       "cache-control": "no-store",
     });
-    res.end(readFileSync(FILL_JSONL_PATH));
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    createReadStream(FILL_JSONL_PATH).pipe(res);
     return;
   }
   if (url.pathname === "/orders.jsonl" && (req.method === "GET" || req.method === "HEAD")) {
+    keepTail(ORDER_JSONL_PATH);
     if (!existsSync(ORDER_JSONL_PATH)) {
       res.writeHead(404);
       res.end("no order history yet");
       return;
     }
+    const size = statSync(ORDER_JSONL_PATH).size;
     res.writeHead(200, {
       "content-type": "application/x-ndjson; charset=utf-8",
       "content-disposition": "attachment; filename=orders.jsonl",
+      "content-length": size,
       "cache-control": "no-store",
     });
-    res.end(readFileSync(ORDER_JSONL_PATH));
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    createReadStream(ORDER_JSONL_PATH).pipe(res);
     return;
   }
   if (url.pathname === "/orders.csv" && (req.method === "GET" || req.method === "HEAD")) {
     flushOrderLog();
+    keepTail(ORDER_CSV_PATH, ORDER_HEADER.join(","));
     if (!existsSync(ORDER_CSV_PATH)) {
       res.writeHead(200, { "content-type": "text/csv; charset=utf-8" });
       res.end(ORDER_HEADER.join(",") + "\n");
       return;
     }
+    const size = statSync(ORDER_CSV_PATH).size;
     res.writeHead(200, {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": "attachment; filename=orders.csv",
+      "content-length": size,
       "cache-control": "no-store",
     });
-    res.end(readFileSync(ORDER_CSV_PATH));
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    createReadStream(ORDER_CSV_PATH).pipe(res);
     return;
   }
   if (url.pathname === "/status") {
